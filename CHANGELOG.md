@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.2.0](https://github.com/zussuzgc-web/freefi-android/compare/v6.1.0...v6.2.0) (2026-12-06)
+
+
+### Features
+
+* 7.2.3 — Мои ссылки (привязка к ВК + восстановление), уведомление о входе в ВК, снежинки, стабильность потоков ([af4bc09](https://github.com/zussuzgc-web/freefi-android/commit/af4bc091174c4c41d30f366c6678ff8c6e2097e6))
+
 ## [6.0.2](https://github.com/zussuzgc-web/freefi-android/compare/v6.0.1...v6.0.2)
 
 ### Fixes
