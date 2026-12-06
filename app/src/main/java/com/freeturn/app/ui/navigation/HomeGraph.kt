@@ -5,8 +5,10 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
 import com.freeturn.app.ui.screens.home.HomeScreen
+import com.freeturn.app.ui.screens.stats.StatsScreen
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
+import com.freeturn.app.viewmodel.stats.StatsViewModel
 
 /** Вкладка "Главная". Логи - отдельная вкладка нижнего меню (см. [logsGraph]). */
 internal fun NavGraphBuilder.homeGraph(
@@ -32,7 +34,30 @@ internal fun NavGraphBuilder.homeGraph(
                 },
                 // CTA пустого состояния - вкладка добавления сервера (tab-переход, не push:
                 // иначе бар перестаёт возвращать на главную).
-                onAddServer = { if (entry.isResumed()) navController.navigateToTab(AddGraph) }
+                onAddServer = { if (entry.isResumed()) navController.navigateToTab(AddGraph) },
+                // Кнопка «Вставить ссылку» при умершей ссылке на звонок ВК: окно
+                // настройки подключения активного сервера, там поле ссылки.
+                onFixLink = {
+                    if (entry.isResumed()) {
+                        navController.navigateToTab(SettingsGraph)
+                        val id = settingsViewModel.serversSnapshot.value.activeId
+                        if (id != null) {
+                            navController.navigate(ClientSetup(id)) { launchSingleTop = true }
+                        }
+                    }
+                },
+                // Плашка срока подписки - вкладка "Оплата" (tab-переход, screen сам корень).
+                onOpenPay = { if (entry.isResumed()) navController.navigateToTab(PayGraph) },
+                // Кнопка «Статистика» - экран поверх вкладки (push).
+                onOpenStats = { if (entry.isResumed()) navController.navigate(Statistics) }
+            )
+        }
+
+        composable<Statistics> {
+            val statsViewModel: StatsViewModel = org.koin.androidx.compose.koinViewModel()
+            StatsScreen(
+                onBack = { navController.popBackStack() },
+                viewModel = statsViewModel
             )
         }
     }

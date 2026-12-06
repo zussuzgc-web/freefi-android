@@ -12,6 +12,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.freeturn.app.domain.share.LinkImportBus
+import com.freeturn.app.domain.vkauth.VkOAuth
 import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.ui.navigation.AppNavigation
 import com.freeturn.app.ui.theme.FreefyTheme
@@ -89,6 +90,19 @@ class MainActivity : ComponentActivity() {
 
     private fun handleLinkIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
-        intent.data?.toString()?.let(linkImportBus::offer)
+        val url = intent.data?.toString() ?: return
+        // OAuth ВК: токен звонков возвращается на схему приложения.
+        if (url.startsWith("vk6287487://")) {
+            val token = VkOAuth.parseToken(url)
+            // Redirect без токена (error-фрагмент) глотаем, но пишем в лог:
+            // иначе провал входа остаётся вовсе невидимым.
+            if (token == null) {
+                android.util.Log.d("VkAuth", "redirect без токена: ${url.take(160)}")
+                return
+            }
+            proxyViewModel.onVkLogin(token, VkOAuth.parseUserId(url))
+            return
+        }
+        linkImportBus.offer(url)
     }
 }

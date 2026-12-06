@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.freeturn.app.R
 import com.freeturn.app.domain.proxy.ProxyPhase
 import com.freeturn.app.domain.proxy.ProxyStatus
+import com.freeturn.app.ui.screens.vkauth.VkLoginActivity
 import java.util.Locale
 
 /**
@@ -24,8 +25,12 @@ class ProxyNotifier(private val service: Service) {
     companion object {
         const val NOTIF_ID_FG = 1
         private const val NOTIF_ID_CAPTCHA = 2
+        const val NOTIF_ID_NOTICE = 3
+        private const val NOTIF_ID_VK_AUTH = 4
         private const val CHANNEL_PROXY = "ProxyChannel"
         private const val CHANNEL_CAPTCHA = "CaptchaChannel"
+        const val CHANNEL_NOTICE = "NoticeChannel"
+        private const val CHANNEL_VK_AUTH = "VkAuthChannel"
 
         /**
          * Каналы заводятся один раз за процесс, из [android.app.Application]. В onCreate
@@ -49,11 +54,33 @@ class ProxyNotifier(private val service: Service) {
                     NotificationManager.IMPORTANCE_HIGH
                 )
             )
+            // Объявления сервера: обычная важность (без звука-рывка, заметно в шторке).
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_NOTICE,
+                    context.getString(R.string.notif_channel_notice),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+            // Протухшая авторизация ВК: разовый алерт как у капчи.
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_VK_AUTH,
+                    context.getString(R.string.notif_channel_vk_auth),
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+            )
+        }
+
+        /** Уведомление снимает и тот, кто не в сервисе: после входа токен уже сохранён. */
+        fun dismissVkAuth(context: Context) {
+            NotificationManagerCompat.from(context).cancel(NOTIF_ID_VK_AUTH)
         }
     }
 
     private var shown: ProxyStatus? = null
     private var captchaShown = false
+    private var vkAuthShown = false
 
     /**
      * Сессия свернута: перерисовки больше не рисуют строку. Снять нотификацию через
@@ -80,6 +107,12 @@ class ProxyNotifier(private val service: Service) {
         )
     }
 
+    private val openVkLogin: PendingIntent by lazy {
+        val intent = Intent(service, VkLoginActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        PendingIntent.getActivity(service, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
+
     /** Первая нотификация для `startForeground` - до неё сессии ещё нет. */
     fun build(): Notification = build(ProxyStatus(phase = ProxyPhase.Connecting), tunnelMode = false)
 
@@ -99,6 +132,7 @@ class ProxyNotifier(private val service: Service) {
         closed = true
         shown = null
         cancelCaptcha()
+        cancelVkAuth()
         NotificationManagerCompat.from(service).cancel(NOTIF_ID_FG)
     }
 
@@ -107,6 +141,9 @@ class ProxyNotifier(private val service: Service) {
     fun reopen() {
         closed = false
         shown = null
+        // Алерты прошлой сессии не переживают рестарт: prefs-флаг мог быть уже снят
+        // (вход в ВК), а экземплярный дедуп остался бы - новый алерт ВК не показался бы.
+        vkAuthShown = false
     }
 
     private fun build(status: ProxyStatus, tunnelMode: Boolean): Notification {
@@ -121,6 +158,7 @@ class ProxyNotifier(private val service: Service) {
         val details = listOfNotNull(streamsText(status), speedText(status))
             .takeIf { connected && it.isNotEmpty() }
             ?.joinToString(" • ")
+            ?: status.friendlyError
             ?: service.getString(R.string.notif_proxy_title)
         return NotificationCompat.Builder(service, CHANNEL_PROXY)
             .setContentTitle(title)
@@ -172,6 +210,34 @@ class ProxyNotifier(private val service: Service) {
         if (!captchaShown) return
         captchaShown = false
         NotificationManagerCompat.from(service).cancel(NOTIF_ID_CAPTCHA)
+    }
+
+    /** Дедуп тот же, что у капчи: повторный тик по уже висящему алерту молчит. */
+    @Synchronized
+    fun showVkAuth() {
+        if (vkAuthShown) return
+        vkAuthShown = true
+        val text = service.getString(R.string.notif_vk_auth_text)
+        notify(
+            NOTIF_ID_VK_AUTH,
+            NotificationCompat.Builder(service, CHANNEL_VK_AUTH)
+                .setContentTitle(service.getString(R.string.notif_vk_auth_title))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(R.drawable.ic_qs_tile_logo)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true)
+                .setContentIntent(openVkLogin)
+                .build()
+        )
+    }
+
+    @Synchronized
+    fun cancelVkAuth() {
+        if (!vkAuthShown) return
+        vkAuthShown = false
+        NotificationManagerCompat.from(service).cancel(NOTIF_ID_VK_AUTH)
     }
 
     // POST_NOTIFICATIONS могли отозвать: диалог капчи UI покажет и без алерта.

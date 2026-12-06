@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.util.UUID
 
@@ -33,8 +35,37 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
-class AppPreferences(context: Context) {
+/** Плашка обновления, отложенная пользователем: версия и момент отложения. */
+data class UpdateDismissal(val version: String, val atMillis: Long)
+
+/**
+ * Незавершённый платёжный заказ: приложение могло умереть во время оплаты.
+ * При следующем входе на вкладку «Оплата» его состояние дотягивается через
+ * /pay/status; null - активного заказа нет.
+ */
+data class PayPendingOrder(
+    val orderId: String,
+    /** second factor заказа для /pay/status; null - заказ старого формата. */
+    val cid: String?,
+    /** "new" - резюмится (новая ссылка), "extend" - стирался без резюма. */
+    val type: String,
+    val createdAtMillis: Long,
+    /** install_id покупателя (new) - имя купленного сервера до оплаты под ним. */
+    val installId: String? = null
+)
+
+/** Токен ВК, полученный через OAuth WebView: значение и момент получения. */
+data class VkAuth(
+    val token: String,
+    val obtainedAt: Long,
+    /** vk_id из того же redirect-фрагмента (цифры); пусто - redirect его не дал. */
+    val userId: String = ""
+)
+
+class AppPreferences(context: Context) : com.freeturn.app.domain.share.MyLinkPrefs {
     private val context = context.applicationContext
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
         val DYNAMIC_THEME = booleanPreferencesKey("dynamic_theme")
@@ -45,8 +76,35 @@ class AppPreferences(context: Context) {
         val NERD_MODE = booleanPreferencesKey("nerd_mode")
         val PRIVACY_MODE = booleanPreferencesKey("privacy_mode")
         val SEASONAL_DECOR = booleanPreferencesKey("seasonal_decor")
+
+        val HOME_WALLPAPER_SCRIM = booleanPreferencesKey("home_wallpaper_scrim")
+
+        val HOME_WALLPAPER_LIGHT = booleanPreferencesKey("home_wallpaper_light")
+
+        val HOME_WALLPAPER_BLUR = booleanPreferencesKey("home_wallpaper_blur")
+
+        /** Случайный фон: включён режим и выбранная через SAF папка (tree URI). */
+        val WALLPAPER_RANDOM = booleanPreferencesKey("wallpaper_random")
+        val WALLPAPER_RANDOM_FOLDER = stringPreferencesKey("wallpaper_random_folder")
+
+        /** Режим вписывания фона в экран (id WallpaperFit). */
+        val WALLPAPER_FIT = stringPreferencesKey("wallpaper_fit")
+
+        /** Звук видеофона: по умолчанию выключен (фон тихий). */
+        val WALLPAPER_VIDEO_SOUND = booleanPreferencesKey("wallpaper_video_sound")
+
+        val SUBS_REMIND_3 = booleanPreferencesKey("subs_remind_3")
+
+        val SUBS_REMIND_1 = booleanPreferencesKey("subs_remind_1")
+
         val TG_SUBSCRIBE_SHOWN = booleanPreferencesKey("tg_subscribe_shown")
         val SUPPRESS_UPDATE_PROMPT = booleanPreferencesKey("suppress_update_prompt")
+        val UPDATE_DISMISSED_VERSION = stringPreferencesKey("update_dismissed_version")
+        val UPDATE_DISMISSED_AT = longPreferencesKey("update_dismissed_at")
+        /** Хэш текста объявления, скрытого пользователем (см. NoticeRepository). */
+        val NOTICE_DISMISSED_HASH = intPreferencesKey("notice_dismissed_hash")
+        /** Хэш последнего объявления, про которое уже кричали системной нотификацией. */
+        val NOTICE_ANNOUNCED_HASH = intPreferencesKey("notice_announced_hash")
         val SUPPRESS_TG_PROMPT = booleanPreferencesKey("suppress_tg_prompt")
         val BATTERY_PROMPT_SHOWN = booleanPreferencesKey("battery_prompt_shown")
         val HOTSPOT_PROXY = booleanPreferencesKey("hotspot_proxy")
@@ -54,9 +112,36 @@ class AppPreferences(context: Context) {
         val ACTIVE_SERVER_ID = stringPreferencesKey("active_server_id")
         val OWN_CLIENT_ID = stringPreferencesKey("own_client_id")
         val DEVICE_ID = stringPreferencesKey("device_id")
+        /** Кастомер-key для Platega metadata при покупке новых подписок; один на установку. */
+        val PAY_INSTALL_ID = stringPreferencesKey("pay_install_id")
+        /** Незавершённый платёжный заказ (см. [PayPendingOrder]). */
+        val PAY_PENDING_ORDER_ID = stringPreferencesKey("pay_pending_order_id")
+        val PAY_PENDING_ORDER_CID = stringPreferencesKey("pay_pending_order_cid")
+        val PAY_PENDING_TYPE = stringPreferencesKey("pay_pending_type")
+        val PAY_PENDING_CREATED = longPreferencesKey("pay_pending_created")
+        val PAY_PENDING_INSTALL = stringPreferencesKey("pay_pending_install")
+        /** Адрес чата поддержки ("host:port"), где лежит переписка. */
+        val CHAT_ENDPOINT = stringPreferencesKey("chat_endpoint")
+        /** t последнего сообщения админа, виденного пользователем (непрочитанный кружок). */
+        val CHAT_LAST_SEEN = longPreferencesKey("chat_last_seen")
+        /** JSON-карта "<serverId>/<installId>" -> t, до которого админ чат видел. */
+        val ADMIN_CHAT_SEEN = stringPreferencesKey("admin_chat_seen")
         val PROXY_DESIRED = booleanPreferencesKey("proxy_desired")
         val AUTO_CONNECT = booleanPreferencesKey("auto_connect")
         val CLEAN_EXIT = booleanPreferencesKey("clean_exit")
+        /** Токен ВК для авторизованного режима ядра; хранится только на устройстве. */
+        val VK_USER_TOKEN = stringPreferencesKey("vk_user_token")
+        val VK_USER_TOKEN_AT = longPreferencesKey("vk_user_token_at")
+        /** vk_id пользователя из OAuth redirect (цифры); нужен «Моим ссылкам». */
+        val VK_USER_ID = stringPreferencesKey("vk_user_id")
+        /** Ядро вернуло AUTH_EXPIRED: следующий старт требует ручного входа. */
+        val VK_AUTH_EXPIRED = booleanPreferencesKey("vk_auth_expired")
+        /** Последняя тихая попытка обновить токен (backoff: не чаще раза в 15 минут). */
+        val VK_SILENT_TRY_AT = longPreferencesKey("vk_silent_try_at")
+        /** Разовый алерт о протухшей авторизации уже показан (см. ProxyNotifier). */
+        val VK_AUTH_NOTIF_SHOWN = booleanPreferencesKey("vk_auth_notif_shown")
+        /** Пара "(cid,endpoint)" последнего удачного bind ссылки к ВК (см. LinkBinder). */
+        val MY_BIND_LAST = stringPreferencesKey("my_bind_last")
     }
 
     // Намерение пользователя переживает смерть процесса, поэтому пишется своим scope:
@@ -115,6 +200,66 @@ class AppPreferences(context: Context) {
     // приложения, а не сюрприз - выключают его те, кому мешает.
     val seasonalDecorFlow: Flow<Boolean> = prefFlow { prefs -> prefs[SEASONAL_DECOR] ?: true }
 
+    // Затемнение поверх фона: включено по умолчанию (читаемость), отключают
+    // те, кто хочет полное изображение.
+    val homeWallpaperScrimFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOME_WALLPAPER_SCRIM] ?: true }
+
+    suspend fun setHomeWallpaperScrim(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[HOME_WALLPAPER_SCRIM] = enabled }
+    }
+
+    // Опции фона: светлая вуаль и размытие (по умолчанию выключены).
+    val homeWallpaperLightFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOME_WALLPAPER_LIGHT] ?: false }
+    val homeWallpaperBlurFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOME_WALLPAPER_BLUR] ?: false }
+
+    suspend fun setHomeWallpaperLight(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[HOME_WALLPAPER_LIGHT] = enabled }
+    }
+
+    suspend fun setHomeWallpaperBlur(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[HOME_WALLPAPER_BLUR] = enabled }
+    }
+
+    // Случайный фон из папки: носятся флаг и tree URI выбранного каталога.
+    val wallpaperRandomFlow: Flow<Boolean> = prefFlow { prefs -> prefs[WALLPAPER_RANDOM] ?: false }
+    val wallpaperRandomFolderFlow: Flow<String?> = prefFlow { prefs -> prefs[WALLPAPER_RANDOM_FOLDER] }
+
+    suspend fun setWallpaperRandom(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[WALLPAPER_RANDOM] = enabled }
+    }
+
+    suspend fun setWallpaperRandomFolder(uri: String?) {
+        context.dataStore.edit { prefs ->
+            if (uri == null) prefs.remove(WALLPAPER_RANDOM_FOLDER) else prefs[WALLPAPER_RANDOM_FOLDER] = uri
+        }
+    }
+
+    // Режим вписывания фона: id строки (stretch/crop/contain), дефолт - crop.
+    val wallpaperFitFlow: Flow<String> = prefFlow { prefs -> prefs[WALLPAPER_FIT] ?: "crop" }
+
+    suspend fun setWallpaperFit(id: String) {
+        context.dataStore.edit { prefs -> prefs[WALLPAPER_FIT] = id }
+    }
+
+    // Звук видеофона: вкл/выкл.
+    val wallpaperVideoSoundFlow: Flow<Boolean> = prefFlow { prefs -> prefs[WALLPAPER_VIDEO_SOUND] ?: false }
+
+    suspend fun setWallpaperVideoSound(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[WALLPAPER_VIDEO_SOUND] = enabled }
+    }
+
+    // Разовые напоминания о подписке (за 3 дня и за 1 день).
+    val remind3ShownFlow: Flow<Boolean> = prefFlow { prefs -> prefs[SUBS_REMIND_3] ?: false }
+    val remind1ShownFlow: Flow<Boolean> = prefFlow { prefs -> prefs[SUBS_REMIND_1] ?: false }
+
+    suspend fun setRemind3Shown(shown: Boolean) {
+        context.dataStore.edit { prefs -> prefs[SUBS_REMIND_3] = shown }
+    }
+
+    suspend fun setRemind1Shown(shown: Boolean) {
+        context.dataStore.edit { prefs -> prefs[SUBS_REMIND_1] = shown }
+    }
+
     // Раздача туннеля по SOCKS5 наружу. Работает только в WG-режиме: без tun сокеты
     // сервера уходят напрямую, и клиенты хотспота получили бы канал мимо туннеля.
     val hotspotProxyEnabledFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOTSPOT_PROXY] ?: false }
@@ -122,6 +267,14 @@ class AppPreferences(context: Context) {
     val tgSubscribeShownFlow: Flow<Boolean> = prefFlow { prefs -> prefs[TG_SUBSCRIBE_SHOWN] ?: false }
 
     val suppressUpdatePromptFlow: Flow<Boolean> = prefFlow { prefs -> prefs[SUPPRESS_UPDATE_PROMPT] ?: false }
+
+    // Отложенная плашка обновления: null - пользователь ничего не откладывал.
+    val updateDismissalFlow: Flow<UpdateDismissal?> = prefFlow { prefs ->
+        UpdateDismissal(
+            version = prefs[UPDATE_DISMISSED_VERSION] ?: return@prefFlow null,
+            atMillis = prefs[UPDATE_DISMISSED_AT] ?: return@prefFlow null
+        )
+    }
 
     val suppressTgPromptFlow: Flow<Boolean> = prefFlow { prefs -> prefs[SUPPRESS_TG_PROMPT] ?: false }
 
@@ -154,6 +307,66 @@ class AppPreferences(context: Context) {
         desiredScope.launch {
             context.dataStore.edit { prefs -> prefs[CLEAN_EXIT] = clean }
         }
+    }
+
+    // Токен ВК: OAuth-токен живёт сутки, получен WebView'ом и хранится только здесь.
+    // В ServerJson (сохранение профиля, бэкап) и ссылки он намеренно не пишется.
+
+    /** null - токена нет (нужен вход в ВК). */
+    val vkAuthFlow: Flow<VkAuth?> = prefFlow { prefs ->
+        val token = prefs[VK_USER_TOKEN]?.takeIf { it.isNotBlank() } ?: return@prefFlow null
+        VkAuth(token, prefs[VK_USER_TOKEN_AT] ?: 0L, prefs[VK_USER_ID].orEmpty())
+    }
+
+    suspend fun vkAuth(): VkAuth? = vkAuthFlow.first()
+
+    /**
+     * Токен и vk_id сохраняются одной транзакцией: оба приходят из одного
+     * OAuth redirect. vk_id может отсутствовать в redirect'е - тогда
+     * сохранённый раньше не затирается.
+     */
+    suspend fun saveVkAuth(token: String, userId: String?) {
+        context.dataStore.edit { prefs ->
+            prefs[VK_USER_TOKEN] = token
+            prefs[VK_USER_TOKEN_AT] = System.currentTimeMillis()
+            if (!userId.isNullOrBlank()) prefs[VK_USER_ID] = userId.trim()
+            // Новый токен гасит признак протухшего: вход уже пройден заново.
+            prefs.remove(VK_AUTH_EXPIRED)
+            // Ручной вход засеял сессию в куках WebView: тихий путь должен
+            // получить шанс сразу, а не после истечения backoff'а.
+            prefs.remove(VK_SILENT_TRY_AT)
+            // Новый вход снимает и дедуп алерта: следующая протухшая авторизация
+            // (через сутки) снова покажет уведомление.
+            prefs.remove(VK_AUTH_NOTIF_SHOWN)
+        }
+    }
+
+    suspend fun vkAuthExpired(): Boolean = prefFlow { it[VK_AUTH_EXPIRED] ?: false }.first()
+
+    suspend fun markVkAuthExpired() {
+        context.dataStore.edit { prefs -> prefs[VK_AUTH_EXPIRED] = true }
+    }
+
+    suspend fun vkAuthNotifShown(): Boolean = prefFlow { it[VK_AUTH_NOTIF_SHOWN] ?: false }.first()
+
+    suspend fun markVkAuthNotifShown() {
+        context.dataStore.edit { prefs -> prefs[VK_AUTH_NOTIF_SHOWN] = true }
+    }
+
+    suspend fun clearVkAuthNotifShown() {
+        context.dataStore.edit { prefs -> prefs.remove(VK_AUTH_NOTIF_SHOWN) }
+    }
+
+    suspend fun vkSilentTryAt(): Long = prefFlow { it[VK_SILENT_TRY_AT] ?: 0L }.first()
+
+    suspend fun setVkSilentTryAt(at: Long) {
+        context.dataStore.edit { prefs -> prefs[VK_SILENT_TRY_AT] = at }
+    }
+
+    /** Копия конфига активного сервера с токеном из этого хранилища (см. [ClientConfig.vkUserToken]). */
+    suspend fun withVkAuth(cfg: ClientConfig): ClientConfig {
+        val auth = vkAuth() ?: return cfg
+        return cfg.copy(vkUserToken = auth.token, vkUserTokenAt = auth.obtainedAt)
     }
 
     // Каждая операция - одна транзакция dataStore.edit: атомарный read-modify-write,
@@ -198,21 +411,6 @@ class AppPreferences(context: Context) {
             added = named.id
         }
         return added
-    }
-
-    suspend fun cloneServer(id: String): String? {
-        var newId: String? = null
-        context.dataStore.edit { prefs ->
-            val list = prefs.serversForWrite() ?: return@edit
-            val source = list.firstOrNull { it.id == id } ?: return@edit
-            val copy = source.copy(
-                id = UUID.randomUUID().toString(),
-                name = uniqueServerName(source.name, list)
-            )
-            prefs[SERVERS_JSON] = ServerJson.encodeList(list + copy)
-            newId = copy.id
-        }
-        return newId
     }
 
     suspend fun renameServer(id: String, name: String) {
@@ -310,6 +508,14 @@ class AppPreferences(context: Context) {
         context.dataStore.edit { prefs -> prefs[SUPPRESS_UPDATE_PROMPT] = enabled }
     }
 
+    /** Запомнить, что пользователь отложил плашку обновления [version]. */
+    suspend fun snoozeUpdatePrompt(version: String) {
+        context.dataStore.edit { prefs ->
+            prefs[UPDATE_DISMISSED_VERSION] = version
+            prefs[UPDATE_DISMISSED_AT] = System.currentTimeMillis()
+        }
+    }
+
     suspend fun setSuppressTgPrompt(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[SUPPRESS_TG_PROMPT] = enabled }
     }
@@ -345,6 +551,119 @@ class AppPreferences(context: Context) {
             else existing
         }
         return id
+    }
+
+    /** Стабильный id инсталляции для платежей (Platega metadata): создаётся один раз. */
+    suspend fun payInstallId(): String {
+        val cur = prefFlow { it[PAY_INSTALL_ID] }.first()
+        if (!cur.isNullOrBlank()) return cur
+        var id = ""
+        context.dataStore.edit { prefs ->
+            val existing = prefs[PAY_INSTALL_ID]
+            id = if (existing.isNullOrBlank()) UUID.randomUUID().toString().also { prefs[PAY_INSTALL_ID] = it }
+            else existing
+        }
+        return id
+    }
+
+    /** Хэш вручную скрытого объявления: тот же текст больше не показывать. */
+    suspend fun noticeDismissedHash(): Int = prefFlow { it[NOTICE_DISMISSED_HASH] ?: 0 }.first()
+
+    suspend fun dismissNotice(hash: Int) {
+        context.dataStore.edit { prefs -> prefs[NOTICE_DISMISSED_HASH] = hash }
+    }
+
+    /** Хэш последнего объявления, для которого уже посылалось системное оповещение. */
+    suspend fun noticeAnnouncedHash(): Int = prefFlow { it[NOTICE_ANNOUNCED_HASH] ?: 0 }.first()
+
+    suspend fun setNoticeAnnouncedHash(hash: Int) {
+        context.dataStore.edit { prefs -> prefs[NOTICE_ANNOUNCED_HASH] = hash }
+    }
+
+    // Незавершённый заказ пишется одной транзакцией edit: запись случилась или не
+    // случилась целиком, рваных pending не остаётся. Читается той же prefFlow, что
+    // и остальные ключи.
+
+    /** Активный незавершённый заказ, null - его нет. */
+    suspend fun payPendingOrder(): PayPendingOrder? {
+        val prefs = prefFlow { it }.first()
+        val orderId = prefs[PAY_PENDING_ORDER_ID]?.takeIf { it.isNotBlank() } ?: return null
+        return PayPendingOrder(
+            orderId = orderId,
+            cid = prefs[PAY_PENDING_ORDER_CID]?.takeIf { it.isNotBlank() },
+            type = prefs[PAY_PENDING_TYPE] ?: "extend",
+            createdAtMillis = prefs[PAY_PENDING_CREATED] ?: 0L,
+            installId = prefs[PAY_PENDING_INSTALL]?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    suspend fun savePendingOrder(orderId: String, cid: String?, type: String, installId: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[PAY_PENDING_ORDER_ID] = orderId
+            if (cid.isNullOrBlank()) prefs.remove(PAY_PENDING_ORDER_CID)
+            else prefs[PAY_PENDING_ORDER_CID] = cid
+            prefs[PAY_PENDING_TYPE] = type
+            prefs[PAY_PENDING_CREATED] = System.currentTimeMillis()
+            if (installId.isNullOrBlank()) prefs.remove(PAY_PENDING_INSTALL)
+            else prefs[PAY_PENDING_INSTALL] = installId
+        }
+    }
+
+    suspend fun clearPendingOrder() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(PAY_PENDING_ORDER_ID)
+            prefs.remove(PAY_PENDING_ORDER_CID)
+            prefs.remove(PAY_PENDING_TYPE)
+            prefs.remove(PAY_PENDING_CREATED)
+            prefs.remove(PAY_PENDING_INSTALL)
+        }
+    }
+
+    // Чат поддержки: основной и запасные адреса задаются в сборке
+    // (BuildConfig.CHAT_HOST, см. ChatHost); здесь закрепляется адрес,
+    // на котором лежит переписка.
+
+    /** Адрес чата поддержки "host:port"; null - ещё не закреплён. */
+    suspend fun chatEndpoint(): String? =
+        prefFlow { it[CHAT_ENDPOINT]?.takeIf { v -> v.isNotBlank() } }.first()
+
+    suspend fun setChatEndpoint(endpoint: String) {
+        context.dataStore.edit { it[CHAT_ENDPOINT] = endpoint }
+    }
+
+    /** t последнего сообщения админа, виденного пользователем; 0 - ничего не видено. */
+    suspend fun chatLastSeen(): Long = prefFlow { it[CHAT_LAST_SEEN] ?: 0L }.first()
+
+    suspend fun setChatLastSeen(t: Long) {
+        context.dataStore.edit { it[CHAT_LAST_SEEN] = t }
+    }
+
+    /** Прочитан ли админом чат "<serverId>/<installId>" (t последнего виденного сообщения). */
+    suspend fun adminChatSeen(): Map<String, Long> = try {
+        val raw = prefFlow { it[ADMIN_CHAT_SEEN] }.first().orEmpty()
+        if (raw.isBlank()) emptyMap()
+        else json.decodeFromString<Map<String, Long>>(raw)
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    suspend fun setAdminChatSeen(seen: Map<String, Long>) {
+        context.dataStore.edit { it[ADMIN_CHAT_SEEN] = json.encodeToString(seen) }
+    }
+
+    // Закрепление ссылок за ВК-аккаунтом (MyLinks/LinkBinder): vk_id, активный
+    // сервер и отметка последнего удачного bind - идемпотентность по отпечатку.
+
+    override suspend fun vkUserId(): String? =
+        prefFlow { it[VK_USER_ID]?.takeIf { v -> v.isNotBlank() } }.first()
+
+    override suspend fun activeServer(): Server? = serversSnapshot.first().active
+
+    override suspend fun lastBound(): String? =
+        prefFlow { it[MY_BIND_LAST]?.takeIf { v -> v.isNotBlank() } }.first()
+
+    override suspend fun markLastBound(key: String) {
+        context.dataStore.edit { it[MY_BIND_LAST] = key }
     }
 
     suspend fun resetAll() {

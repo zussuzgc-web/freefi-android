@@ -255,11 +255,11 @@ fun AdminDashboardScreen(
     onBlock: (String) -> Unit,
     onUnblock: (String) -> Unit,
     onRevoke: (String) -> Unit,
-    onExtend: (String, Int, Boolean) -> Unit,
+    onExtend: (String, Int, AdminViewModel.ExtendMode) -> Unit,
     onBlockMany: (List<String>) -> Unit,
     onRevokeMany: (List<String>) -> Unit,
-    onExtendMany: (List<String>, Int, Boolean) -> Unit,
-    onCreate: (String, Int, String, String) -> Unit,
+    onExtendMany: (List<String>, Int, AdminViewModel.ExtendMode) -> Unit,
+    onCreate: (String, Int, String, String, String?) -> Unit,
     onGenerateId: () -> String,
     onGenerateLink: (AdminClient) -> Unit,
     onReregister: (String) -> Unit,
@@ -268,6 +268,9 @@ fun AdminDashboardScreen(
     onDismissGeneratedLink: () -> Unit,
     onClearError: () -> Unit,
     onClearNotice: () -> Unit,
+    noticeBusy: Boolean = false,
+    onPublishNotice: (String) -> Unit = {},
+    onTurnOffNotice: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
@@ -276,6 +279,8 @@ fun AdminDashboardScreen(
     var showExtendDialog by remember { mutableStateOf<String?>(null) }
     /** Массовое продление выбранных клиентов. */
     var showBulkExtendDialog by remember { mutableStateOf(false) }
+    /** Диалог баннера-объявления для пользователей. */
+    var showNoticeDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedServers by remember { mutableStateOf(setOf<String>()) }
     /** Выбранные для массовых действий клиенты. */
@@ -335,6 +340,9 @@ fun AdminDashboardScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showNoticeDialog = true }) {
+                        Icon(painterResource(R.drawable.description_24px), "Объявление")
+                    }
                     IconButton(onClick = { exportClientsCsv(context, clients) }) {
                         Icon(painterResource(R.drawable.cloud_download_24px), "Экспорт клиентов")
                     }
@@ -873,12 +881,27 @@ fun AdminDashboardScreen(
         }
     }
 
+    if (showNoticeDialog) {
+        NoticeDialog(
+            busy = noticeBusy,
+            onDismiss = { showNoticeDialog = false },
+            onPublish = { text ->
+                onPublishNotice(text)
+            },
+            onTurnOff = { onTurnOffNotice() }
+        )
+    }
+
     if (showCreateDialog) {
+        val initialServerId = servers.firstOrNull { it.isActive && it.hasSsh }?.id
+            ?: servers.firstOrNull { it.hasSsh }?.id
         CreateClientDialog(
+            servers = servers,
+            initialServerId = initialServerId,
             onDismiss = { showCreateDialog = false },
             onGenerateId = onGenerateId,
-            onCreate = { name, durationMin, clientId, vkLink ->
-                onCreate(name, durationMin, clientId, vkLink)
+            onCreate = { name, durationMin, clientId, vkLink, serverId ->
+                onCreate(name, durationMin, clientId, vkLink, serverId)
                 showCreateDialog = false
             }
         )
@@ -887,8 +910,8 @@ fun AdminDashboardScreen(
     showExtendDialog?.let { clientId ->
         ExtendClientDialog(
             onDismiss = { showExtendDialog = null },
-            onExtend = { durationMin, subtract ->
-                onExtend(clientId, durationMin, subtract)
+            onExtend = { durationMin, mode ->
+                onExtend(clientId, durationMin, mode)
                 showExtendDialog = null
             }
         )
@@ -897,8 +920,8 @@ fun AdminDashboardScreen(
     if (showBulkExtendDialog) {
         ExtendClientDialog(
             onDismiss = { showBulkExtendDialog = false },
-            onExtend = { durationMin, subtract ->
-                onExtendMany(selectedIds.toList(), durationMin, subtract)
+            onExtend = { durationMin, mode ->
+                onExtendMany(selectedIds.toList(), durationMin, mode)
                 selectedIds = emptySet()
                 showBulkExtendDialog = false
             }
@@ -1206,11 +1229,11 @@ private fun ClientCard(
 private fun DurationSelector(
     selectedMinutes: Int,
     onSelect: (Int) -> Unit,
-    subtract: Boolean = false
+    mode: AdminViewModel.ExtendMode = AdminViewModel.ExtendMode.EXTEND
 ) {
     var customDays by remember { mutableStateOf("") }
     val presets = PRESET_DURATIONS_MIN.filter { (min, _) ->
-        !(subtract && min == AdminViewModel.UNLIMITED_MINUTES)
+        !(mode == AdminViewModel.ExtendMode.SUBTRACT && min == AdminViewModel.UNLIMITED_MINUTES)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -1239,7 +1262,15 @@ private fun DurationSelector(
                         if (days in 1..9999) onSelect(days * 1440)
                     }
                 },
-                label = { Text(if (subtract) "На сколько дней убавить" else "Своё количество дней") },
+                label = {
+                    Text(
+                        when (mode) {
+                            AdminViewModel.ExtendMode.SUBTRACT -> "На сколько дней убавить"
+                            AdminViewModel.ExtendMode.SET -> "Срок, дней"
+                            AdminViewModel.ExtendMode.EXTEND -> "Своё количество дней"
+                        }
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f)
@@ -1250,14 +1281,19 @@ private fun DurationSelector(
 
 @Composable
 private fun CreateClientDialog(
+    servers: List<AdminServerRef>,
+    initialServerId: String?,
     onDismiss: () -> Unit,
     onGenerateId: () -> String,
-    onCreate: (name: String, durationMinutes: Int, clientId: String, vkLink: String) -> Unit
+    onCreate: (name: String, durationMinutes: Int, clientId: String, vkLink: String, serverId: String?) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var durationMin by remember { mutableIntStateOf(1) }
     var clientId by remember { mutableStateOf("") }
     var vkLink by remember { mutableStateOf("") }
+    var serverId by remember { mutableStateOf(initialServerId) }
+    var serverMenuExpanded by remember { mutableStateOf(false) }
+    val selectedServer = servers.firstOrNull { it.id == serverId }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1273,6 +1309,42 @@ private fun CreateClientDialog(
                     label = { Text("Имя клиента") },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Text(
+                    "Сервер",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Box {
+                    OutlinedButton(
+                        onClick = { serverMenuExpanded = true },
+                        enabled = servers.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            selectedServer?.let { serverOptionLabel(it.name, it.address) }
+                                ?: "Выберите сервер"
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = serverMenuExpanded,
+                        onDismissRequest = { serverMenuExpanded = false }
+                    ) {
+                        servers.forEach { s ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        serverOptionLabel(s.name, s.address) +
+                                            if (s.isActive) " (активный)" else ""
+                                    )
+                                },
+                                onClick = {
+                                    serverId = s.id
+                                    serverMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = clientId,
@@ -1309,7 +1381,7 @@ private fun CreateClientDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(name, durationMin, clientId, vkLink) },
+                onClick = { onCreate(name, durationMin, clientId, vkLink, serverId) },
                 enabled = name.isNotBlank() && clientId.length == 32
             ) {
                 Text("Создать")
@@ -1374,32 +1446,45 @@ private fun GeneratedLinkDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExtendClientDialog(
     onDismiss: () -> Unit,
-    onExtend: (Int, Boolean) -> Unit
+    onExtend: (Int, AdminViewModel.ExtendMode) -> Unit
 ) {
     var durationMin by remember { mutableIntStateOf(1440) }
-    var subtract by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(AdminViewModel.ExtendMode.EXTEND) }
+    val subtract = mode == AdminViewModel.ExtendMode.SUBTRACT
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (subtract) "Убавить подписку" else "Продлить подписку") },
+        title = {
+            Text(
+                when (mode) {
+                    AdminViewModel.ExtendMode.SUBTRACT -> "Убавить подписку"
+                    AdminViewModel.ExtendMode.SET -> "Установить срок"
+                    AdminViewModel.ExtendMode.EXTEND -> "Продлить подписку"
+                }
+            )
+        },
         text = {
             Column {
-                // Направление: продлить (по умолчанию) или убавить оставшийся срок.
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                // Направление: продлить (по умолчанию), установить срок заново или убавить остаток.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     FilterChip(
-                        selected = !subtract,
-                        onClick = {
-                            subtract = false
-                        },
+                        selected = mode == AdminViewModel.ExtendMode.EXTEND,
+                        onClick = { mode = AdminViewModel.ExtendMode.EXTEND },
                         label = { Text("Продлить") }
+                    )
+                    FilterChip(
+                        selected = mode == AdminViewModel.ExtendMode.SET,
+                        onClick = { mode = AdminViewModel.ExtendMode.SET },
+                        label = { Text("Установить") }
                     )
                     FilterChip(
                         selected = subtract,
                         onClick = {
-                            subtract = true
+                            mode = AdminViewModel.ExtendMode.SUBTRACT
                             if (durationMin == AdminViewModel.UNLIMITED_MINUTES) durationMin = 1440
                         },
                         label = { Text("Убавить") }
@@ -1407,21 +1492,28 @@ private fun ExtendClientDialog(
                 }
                 Spacer(Modifier.height(Spacing.sm))
                 Text(
-                    if (subtract) "На сколько убавить?" else "На сколько продлить?",
+                    when (mode) {
+                        AdminViewModel.ExtendMode.SUBTRACT -> "На сколько убавить?"
+                        AdminViewModel.ExtendMode.SET -> "Сколько дней установить?"
+                        AdminViewModel.ExtendMode.EXTEND -> "На сколько продлить?"
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(Spacing.md))
                 DurationSelector(
                     selectedMinutes = durationMin,
                     onSelect = { durationMin = it },
-                    subtract = subtract
+                    mode = mode
                 )
                 Spacer(Modifier.height(Spacing.sm))
                 Text(
-                    if (subtract) {
-                        "Убавить можно не больше, чем осталось: если уменьшить больше — подписка истечёт сразу."
-                    } else {
-                        "Новый срок подхватится клиентом сам: при следующем подключении приложение запросит его у сервера."
+                    when (mode) {
+                        AdminViewModel.ExtendMode.SUBTRACT ->
+                            "Убавить можно не больше, чем осталось: если уменьшить больше — подписка истечёт сразу."
+                        AdminViewModel.ExtendMode.SET ->
+                            "Срок задаётся заново от текущего момента: прежний срок, включая бессрочный, будет заменён."
+                        AdminViewModel.ExtendMode.EXTEND ->
+                            "Новый срок подхватится клиентом сам: при следующем подключении приложение запросит его у сервера."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1429,13 +1521,75 @@ private fun ExtendClientDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onExtend(durationMin, subtract) }) {
-                Text(if (subtract) "Убавить" else "Продлить")
+            TextButton(onClick = { onExtend(durationMin, mode) }) {
+                Text(
+                    when (mode) {
+                        AdminViewModel.ExtendMode.SUBTRACT -> "Убавить"
+                        AdminViewModel.ExtendMode.SET -> "Установить"
+                        AdminViewModel.ExtendMode.EXTEND -> "Продлить"
+                    }
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Отмена")
+            }
+        }
+    )
+}
+
+/** Диалог баннера-объявления: текст видят пользователи приложения на главном экране. */
+@Composable
+private fun NoticeDialog(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onPublish: (String) -> Unit,
+    onTurnOff: () -> Unit
+) {
+    var text by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Объявление") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(Spacing.md)
+            ) {
+                Text(
+                    "Текст появится у пользователей на главном экране, " +
+                        "пока его не отключат или не изменят.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Текст объявления") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onPublish(text)
+                    onDismiss()
+                },
+                enabled = text.isNotBlank() && !busy
+            ) {
+                Text("Показать всем")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    onTurnOff()
+                    onDismiss()
+                },
+                enabled = !busy
+            ) {
+                Text("Отключить")
             }
         }
     )

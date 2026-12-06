@@ -56,6 +56,20 @@ sealed class ServerCommand {
     data class AdminSave(val b64: String) : ServerCommand()
     data object AdminLoad : ServerCommand()
 
+    /** Баннер объявления для пользователей (текст base64). */
+    data class NoticeSet(val textB64: String) : ServerCommand()
+    data object NoticeOff : ServerCommand()
+    data object NoticeGet : ServerCommand()
+
+    /** Список чатов поддержки (сводки base64-JSON массивом). */
+    data object SupportList : ServerCommand()
+    /** История чата одного пользователя (base64-JSON массив сообщений). */
+    data class SupportRead(val installId: String) : ServerCommand()
+    /** Ответ админа в чат поддержки (текст base64). */
+    data class SupportReply(val installId: String, val replyB64: String) : ServerCommand()
+    /** Удалить историю чата пользователя. */
+    data class SupportDelete(val installId: String) : ServerCommand()
+
     fun toArgv(): List<String> = when (this) {
         is Probe -> listOf("probe")
         is Install -> listOf("install")
@@ -122,6 +136,13 @@ sealed class ServerCommand {
         is StatusdDeploy -> listOf("statusd-deploy")
         is AdminSave -> listOf("admin-save", "--b64=$b64")
         is AdminLoad -> listOf("admin-load")
+        is NoticeSet -> listOf("notice-set", "--text-b64=$textB64")
+        is NoticeOff -> listOf("notice-off")
+        is NoticeGet -> listOf("notice-get")
+        is SupportList -> listOf("support-list")
+        is SupportRead -> listOf("support-read", "--install-id=$installId")
+        is SupportReply -> listOf("support-reply", "--install-id=$installId", "--reply-b64=$replyB64")
+        is SupportDelete -> listOf("support-delete", "--install-id=$installId")
         is Uninstall -> buildList {
             add("uninstall")
             if (withWgPkg) add("--with-wg-pkg")

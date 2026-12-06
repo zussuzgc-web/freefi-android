@@ -1,14 +1,20 @@
 package com.freeturn.app.domain.ssh
 
+import com.freeturn.app.data.config.SshConfig
+import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Properties
@@ -24,18 +30,33 @@ class SSHManager {
         ip: String, port: Int, user: String, pass: String, command: String,
         knownFingerprint: String? = null,
         sshKey: String = "",
-        execTimeoutMs: Int = 30_000
-    ): String = exec(ip, port, user, pass, command, null, knownFingerprint, sshKey, execTimeoutMs)
+        execTimeoutMs: Int = 30_000,
+        via: SshConfig? = null
+    ): String = exec(ip, port, user, pass, command, null, knownFingerprint, sshKey, execTimeoutMs, via)
 
     suspend fun executeWithStdin(
         ip: String, port: Int, user: String, pass: String,
         command: String, stdin: String,
         knownFingerprint: String? = null,
         sshKey: String = "",
-        execTimeoutMs: Int = 180_000
-    ): String = exec(ip, port, user, pass, command, stdin, knownFingerprint, sshKey, execTimeoutMs)
+        execTimeoutMs: Int = 180_000,
+        via: SshConfig? = null
+    ): String = exec(ip, port, user, pass, command, stdin, knownFingerprint, sshKey, execTimeoutMs, via)
 
     private suspend fun exec(
+        ip: String, port: Int, user: String, pass: String,
+        command: String, stdin: String?,
+        knownFingerprint: String?, sshKey: String, execTimeoutMs: Int,
+        via: SshConfig?
+    ): String = withContext(Dispatchers.IO) {
+        if (via != null) {
+            execViaJump(ip, port, user, pass, command, stdin, knownFingerprint, sshKey, execTimeoutMs, via)
+        } else {
+            execDirect(ip, port, user, pass, command, stdin, knownFingerprint, sshKey, execTimeoutMs)
+        }
+    }
+
+    private suspend fun execDirect(
         ip: String, port: Int, user: String, pass: String,
         command: String, stdin: String?,
         knownFingerprint: String?, sshKey: String, execTimeoutMs: Int
@@ -52,6 +73,59 @@ class SSHManager {
         } finally {
             session?.disconnect()
         }
+    }
+
+    private suspend fun execViaJump(
+        ip: String, port: Int, user: String, pass: String,
+        command: String, stdin: String?,
+        knownFingerprint: String?, sshKey: String, execTimeoutMs: Int,
+        via: SshConfig
+    ): String = withContext(Dispatchers.IO) {
+        val jumpFingerprint = via.hostFingerprint.ifEmpty { null }
+        val jumpKey = if (via.authType == SshConfig.AUTH_SSH_KEY) via.sshKey else ""
+        val jumpTofu = TofuHostKeyRepository(jumpFingerprint)
+        val tunnel = TunnelHolder()
+        var jump: Session? = null
+        var session: Session? = null
+        try {
+            jump = connectSession(via.ip, via.port, via.username, via.password, jumpKey, jumpTofu)
+            jump.timeout = execTimeoutMs
+        } catch (e: Exception) {
+            return@withContext mitmOrError(e, jumpTofu, jumpFingerprint)
+        }
+        val targetTofu = TofuHostKeyRepository(knownFingerprint)
+        try {
+            session = connectSessionViaJump(ip, port, user, pass, sshKey, targetTofu, jump, tunnel)
+            lastSeenFingerprint = verifyConnectedFingerprint(knownFingerprint, targetTofu.capturedFingerprint)
+            session.timeout = execTimeoutMs
+            runCommand(session, command, stdin, execTimeoutMs)
+        } catch (e: Exception) {
+            mitmOrError(e, targetTofu, knownFingerprint)
+        } finally {
+            session?.disconnect()
+            tunnel.channel?.disconnect()
+            jump.disconnect()
+        }
+    }
+
+    private fun connectSessionViaJump(
+        ip: String, port: Int, user: String, pass: String,
+        sshKey: String, tofu: TofuHostKeyRepository,
+        jump: Session, tunnel: TunnelHolder
+    ): Session {
+        val jsch = JSch()
+        if (sshKey.isNotBlank()) addKeyIdentity(jsch, sshKey, pass)
+        val session = jsch.getSession(user, ip, port)
+        if (sshKey.isBlank()) session.setPassword(pass)
+        configureTofuHostKeyChecking(session, tofu)
+        session.setSocketFactory(DirectTcpipSocketFactory(jump, tunnel))
+        try {
+            session.connect(CONNECT_TIMEOUT_MS)
+        } catch (e: Exception) {
+            session.disconnect()
+            throw e
+        }
+        return session
     }
 
     private fun connectSession(
@@ -128,6 +202,41 @@ class SSHManager {
 }
 
 private fun String.toLf(): String = replace("\r\n", "\n").replace("\r", "\n")
+
+private class TunnelHolder {
+    @Volatile var channel: ChannelDirectTCPIP? = null
+}
+
+private class DirectTcpipSocketFactory(
+    private val jump: Session,
+    private val tunnel: TunnelHolder
+) : SocketFactory {
+
+    override fun createSocket(host: String, port: Int): Socket {
+        val channel = jump.openChannel("direct-tcpip") as ChannelDirectTCPIP
+        channel.setHost(host)
+        channel.setPort(port)
+        val input = channel.getInputStream()
+        val output = channel.getOutputStream()
+        channel.connect(CONNECT_TIMEOUT_MS)
+        tunnel.channel = channel
+        return object : Socket() {
+            override fun getInputStream(): InputStream = input
+            override fun getOutputStream(): OutputStream = output
+            override fun isConnected(): Boolean = channel.isConnected
+            override fun isClosed(): Boolean = channel.isClosed
+            override fun setTcpNoDelay(on: Boolean) {}
+            override fun setSoTimeout(timeout: Int) {}
+            override fun close() {
+                channel.disconnect()
+            }
+        }
+    }
+
+    override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+
+    override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+}
 
 internal fun configureTofuHostKeyChecking(
     session: Session,

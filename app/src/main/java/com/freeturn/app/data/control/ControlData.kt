@@ -142,6 +142,72 @@ data class AdminLoadData(
 )
 
 @Serializable
+data class NoticeData(
+    val enabled: Boolean = false,
+    val text: String = "",
+)
+
+@Serializable
+data class NoticeGetData(
+    val notice: NoticeData? = null,
+)
+
+@Serializable
+data class SupportListData(
+    @SerialName("chats_b64") val chatsB64: String = "",
+)
+
+/** chat_b64 = null - чата ещё нет (пустая история), а не транспортный сбой. */
+@Serializable
+data class SupportReadData(
+    @SerialName("chat_b64") val chatB64: String? = null,
+)
+
+@Serializable
+data class SupportDeleteData(
+    val removed: Boolean = false,
+)
+
+/** Сводка одного чата поддержки (в base64-JSON массиве support-list). */
+@Serializable
+data class SupportChatSummaryDto(
+    @SerialName("install_id") val installId: String = "",
+    val cid: String = "",
+    val created: Long = 0L,
+    val updated: Long = 0L,
+    val n: Int = 0,
+    /** Кто написал последнее сообщение ("user"/"admin"), для кружка админа. */
+    @SerialName("last_from") val lastFrom: String = "",
+    /** Текст последнего сообщения в base64 (превью в списке чатов). */
+    val last_text: String = "",
+)
+
+@Serializable
+data class SupportAttachmentDto(
+    val id: String = "",
+    val name: String = "",
+    val mime: String = "",
+    val size: Long = 0L,
+)
+
+/** Сообщение чата поддержки (в base64-JSON массиве support-read). */
+@Serializable
+data class SupportChatMessageDto(
+    val t: Long = 0L,
+    val from: String = "",
+    val text: String = "",
+    val attachment: SupportAttachmentDto? = null,
+)
+
+/** Файл чата целиком (support-read отдаёт b64 всего объекта). */
+@Serializable
+data class SupportChatDto(
+    @SerialName("install_id") val installId: String = "",
+    val cid: String = "",
+    val messages: List<SupportChatMessageDto> = emptyList(),
+)
+
+@Serializable
 data class UninstallData(
     @SerialName("dry_run") val dryRun: Boolean = false,
     val removed: UninstallRemoved = UninstallRemoved(),

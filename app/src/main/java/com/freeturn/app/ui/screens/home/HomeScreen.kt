@@ -29,6 +29,10 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberBottomSheetState
@@ -53,9 +57,14 @@ import com.freeturn.app.R
 import com.freeturn.app.data.config.SplitTunnelMode
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
 import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.domain.UpdateState
 import com.freeturn.app.domain.ping.PingState
 import com.freeturn.app.domain.share.MySubscription
 import com.freeturn.app.ui.screens.splittunnel.SplitTunnelModal
+import com.freeturn.app.ui.util.hapticClickable
+import com.freeturn.app.ui.components.WallpaperBackdrop
+import com.freeturn.app.domain.wallpaper.WallpaperStore
+import com.freeturn.app.domain.proxy.ProxyPhase
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import kotlinx.coroutines.delay
@@ -71,7 +80,10 @@ fun HomeScreen(
     settingsViewModel: SettingsViewModel,
     proxyViewModel: ProxyViewModel,
     onOpenServerSettings: (String) -> Unit,
-    onAddServer: () -> Unit
+    onAddServer: () -> Unit,
+    onFixLink: () -> Unit = {},
+    onOpenPay: () -> Unit = {},
+    onOpenStats: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val status by proxyViewModel.status.collectAsStateWithLifecycle()
@@ -79,25 +91,47 @@ fun HomeScreen(
     val clientConfig by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
     val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
     val suppressUpdatePrompt by settingsViewModel.suppressUpdatePrompt.collectAsStateWithLifecycle()
+    val updateDismissal by settingsViewModel.updateDismissal.collectAsStateWithLifecycle()
+    val appNotice by settingsViewModel.appNotice.collectAsStateWithLifecycle()
     val privacyMode by settingsViewModel.privacyMode.collectAsStateWithLifecycle()
     val seasonalDecor by settingsViewModel.seasonalDecor.collectAsStateWithLifecycle()
     val serversSnapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
     val subscription by settingsViewModel.subscription.collectAsStateWithLifecycle()
     val serverPings by settingsViewModel.serverPings.collectAsStateWithLifecycle()
+    // Пользовательский фон (фото/GIF) для главного экрана; файл в private-catalog.
+    val wallpaperScrim by settingsViewModel.homeWallpaperScrim.collectAsStateWithLifecycle()
+    val wallpaperLight by settingsViewModel.homeWallpaperLight.collectAsStateWithLifecycle()
+    val wallpaperBlur by settingsViewModel.homeWallpaperBlur.collectAsStateWithLifecycle()
 
-    // Автообновление срока подписки: сразу при возврате на экран (из админки
-    // после создания/продления подписки) и периодически, пока экран виден.
-    // Раньше обновление шло только при старте, переключении сервера и тапе
-    // тумблера - продлил подписку -> надпись оставалась застывшей.
+    // Автообновление срока подписки и проверка обновления приложения: сразу при
+    // возврате на экран (каждый вход в приложение) и периодически, пока экран виден.
+    // Раньше обновление шло только при старте - плашка об обновлении не появлялась
+    // при повторных заходах без полного перезапуска.
     val lifecycleOwner = LocalLifecycleOwner.current
+    // Версия, для которой диалог обновления отклонён; сбрасывается при каждом входе.
+    val dismissedUpdateVersion = rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Каждый вход: сбрасываем "отложено" и заново проверяем обновление,
+            // чтобы плашка появлялась при любом заходе в приложение.
+            dismissedUpdateVersion.value = null
+            settingsViewModel.recheckUpdateSilently()
+            settingsViewModel.refreshNotice()
             while (true) {
                 settingsViewModel.refreshSubscription()
                 delay(HomeSubscriptionRefreshMillis)
             }
         }
     }
+
+    // Отложенная пользователем плашка обновления: та же версия не показывается 6 часов
+    // с момента отложения. Новая версия показывает плашку сразу.
+    val updatePromptSnoozed = (updateState as? UpdateState.Available)?.let { available ->
+        updateDismissal?.let { dismissed ->
+            dismissed.version == available.version &&
+                System.currentTimeMillis() - dismissed.atMillis < UpdatePromptSnoozeMillis
+        } ?: false
+    } ?: false
 
     RequestStartupPermissions(settingsViewModel)
 
@@ -181,6 +215,36 @@ fun HomeScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                // Фон: слоты выключен/включён VPN или случайный из папки + вуали/размытие.
+                val wallpaperRandom by settingsViewModel.wallpaperRandom.collectAsStateWithLifecycle()
+                val vpnActive = status.phase == ProxyPhase.Connected
+                // Тихие переподключения ядра фазу не меняют - ловим их счётчиком.
+                val reconnectSeq by proxyViewModel.reconnectSeq.collectAsStateWithLifecycle()
+                // Каждый перевод тумблера VPN и каждое переподключение - свежее
+                // случайное фото/GIF (если режим включён).
+                LaunchedEffect(vpnActive, wallpaperRandom, reconnectSeq) {
+                    if (wallpaperRandom) settingsViewModel.randomizeWallpaper(context)
+                }
+                // Новый random_* пишется асинхронно: пересобираем активный файл,
+                // когда запись подтвердилась, а не на каждой recomposition.
+                val wallpaperVersion by settingsViewModel.wallpaperVersion.collectAsStateWithLifecycle()
+                val wallFile = remember(wallpaperVersion, vpnActive, wallpaperRandom) {
+                    WallpaperStore.activeFile(context, vpnActive, preferRandom = wallpaperRandom)
+                }
+                // Режим вписывания (растянуть/обрезать/целиком) - из настроек фона.
+                val wallpaperFit by settingsViewModel.wallpaperFit.collectAsStateWithLifecycle()
+                val wallpaperVideoSound by settingsViewModel.wallpaperVideoSound.collectAsStateWithLifecycle()
+                if (wallFile != null) {
+                    WallpaperBackdrop(
+                        file = wallFile,
+                        fit = wallpaperFit,
+                        videoSound = wallpaperVideoSound,
+                        scrimDark = wallpaperScrim,
+                        scrimLight = wallpaperLight,
+                        blur = wallpaperBlur,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -190,6 +254,13 @@ fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
+                    appNotice?.let { notice ->
+                        NoticeBanner(
+                            text = notice.text,
+                            onDismiss = { settingsViewModel.dismissNotice() }
+                        )
+                        Spacer(Modifier.padding(bottom = Spacing.sm))
+                    }
                     ConnectionHero(
                         status = status,
                         uptimeText = uptimeText,
@@ -204,18 +275,23 @@ fun HomeScreen(
                                 startProxyWithTunnel()
                             }
                             settingsViewModel.refreshSubscription()
-                        }
+                        },
+                        onFixLink = onFixLink
                     )
+                    // «Осталось N дней» - ровно по центру между пилюлей потоков и статистикой.
                     SubscriptionHint(
                         subscription = subscription,
+                        onOpenPay = onOpenPay,
                         modifier = Modifier.padding(top = Spacing.sm)
                     )
+                    // Кнопка статистики (график трафика + время, локальные данные).
+                    StatsButton(onOpenStats, modifier = Modifier.padding(top = Spacing.lg))
                     val activeId = serversSnapshot.activeId
                     if (activeId != null) {
                         PingStatusButton(
                             state = serverPings[activeId],
                             onClick = { settingsViewModel.checkServerPing(activeId) },
-                            modifier = Modifier.padding(top = Spacing.xs)
+                            modifier = Modifier.padding(top = Spacing.sm)
                         )
                     }
                 }
@@ -251,7 +327,10 @@ fun HomeScreen(
 
     UpdateDialogs(
         updateState = updateState,
-        suppressAvailablePrompt = suppressUpdatePrompt,
+        suppressAvailablePrompt = suppressUpdatePrompt || updatePromptSnoozed,
+        dismissedVersion = dismissedUpdateVersion.value,
+        onDismissVersion = { dismissedUpdateVersion.value = it },
+        onSnooze = settingsViewModel::snoozeUpdatePrompt,
         onDownload = settingsViewModel::downloadUpdate,
         onInstall = settingsViewModel::installUpdate,
         onReset = settingsViewModel::resetUpdateState
@@ -263,6 +342,9 @@ private const val SubscriptionWarnDays = 7L
 /** Период живого опроса срока подписки на главном экране. */
 private const val HomeSubscriptionRefreshMillis = 60_000L
 
+/** Отложенную плашку обновления не показываем повторно 6 часов. */
+private const val UpdatePromptSnoozeMillis = 6L * 60 * 60 * 1000
+
 private val SubscriptionDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
     .withZone(ZoneId.systemDefault())
 
@@ -272,9 +354,43 @@ private fun daysWord(n: Long): String = when {
     else -> "дней"
 }
 
-/** Напоминание о подписке на главном экране (дата окончания + остаток дней). */
+/** Кнопка открытия экрана статистики (трафик + время работы, хранится локально). */
 @Composable
-private fun SubscriptionHint(subscription: MySubscription?, modifier: Modifier = Modifier) {
+private fun StatsButton(
+    onOpenStats: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Полупрозрачная капсула с обводкой - в паре с «Проверить пинг».
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)),
+        onClick = onOpenStats,
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+        ) {
+            Icon(
+                painterResource(R.drawable.chart_24px),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(Spacing.sm))
+            Text(stringResource(R.string.stats_home))
+        }
+    }
+}
+
+/** Напоминание о подписке (дата + остаток дней); клик открывает экран продления. */
+@Composable
+private fun SubscriptionHint(
+    subscription: MySubscription?,
+    onOpenPay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     if (subscription == null || !subscription.found) return
     val nowSec = Instant.now().epochSecond
     val unlimited = subscription.expiresEpoch == null && !subscription.expired
@@ -292,14 +408,12 @@ private fun SubscriptionHint(subscription: MySubscription?, modifier: Modifier =
             append("Срок подписки истёк")
         } else {
             val until = subscription.expiresEpoch ?: return@buildString
-            append("Подписка до ")
-            append(SubscriptionDateFormat.format(Instant.ofEpochSecond(until)))
-            if (daysLeft != null) {
-                append(" · осталось ")
-                append(daysLeft)
-                append(' ')
-                append(daysWord(daysLeft))
-            }
+            // Только остаток до конца подписки, ровно одна строка: даты уходят в
+            // «Оплату» вместе с вариантами продления.
+            append("Осталось ")
+            append(daysLeft)
+            append(' ')
+            daysLeft?.let { append(daysWord(it)) }
         }
     }
     if (text.isBlank()) return
@@ -307,7 +421,9 @@ private fun SubscriptionHint(subscription: MySubscription?, modifier: Modifier =
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = color,
-        modifier = modifier
+        // Кликабельна только при ограниченном сроке - ранние return выше отсеяли
+        // отсутствующий и бессрочный случаи, поэтому дублей навигации здесь нет.
+        modifier = modifier.hapticClickable { onOpenPay() }
     )
 }
 
@@ -318,7 +434,18 @@ private fun PingStatusButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    TextButton(onClick = onClick, modifier = modifier) {
+    // Полупрозрачная капсула с обводкой - как у пилюли потоков, но насквозь видна.
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)),
+        onClick = onClick,
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+        ) {
         when (state) {
             PingState.Checking -> {
                 CircularProgressIndicator(
@@ -358,6 +485,39 @@ private fun PingStatusButton(
                 )
                 Spacer(Modifier.width(Spacing.xs))
                 Text(stringResource(R.string.ping_check))
+            }
+        }
+    }
+}
+}
+
+/** Объявление сервера (текст правится на сервере, без пересборки приложения). */
+@Composable
+private fun NoticeBanner(text: String, onDismiss: () -> Unit) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = Modifier
+            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+            .widthIn(max = SettingsContentMaxWidth)
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                start = Spacing.md,
+                top = Spacing.sm,
+                bottom = Spacing.sm,
+                end = Spacing.xs
+            ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.notice_dismiss))
             }
         }
     }

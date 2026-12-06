@@ -49,7 +49,12 @@ class ServerControl(
     private fun effectiveSudoPassword(cfg: SshConfig): String =
         cfg.sudoPassword.ifBlank { if (cfg.authType == SshConfig.AUTH_PASSWORD) cfg.password else "" }
 
-    suspend fun run(cfg: SshConfig, cmd: ServerCommand): ControlResponse = withContext(Dispatchers.IO) {
+    suspend fun run(
+        cfg: SshConfig,
+        cmd: ServerCommand,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): ControlResponse = withContext(Dispatchers.IO) {
         if (cfg.ip.isBlank()) {
             return@withContext ControlResponse(proto = 2, result = "err", code = "transport", msg = "no SSH config")
         }
@@ -67,7 +72,9 @@ class ServerControl(
             command = remoteCmd(cmd.toArgv(), cfg),
             stdin = stdin,
             knownFingerprint = cfg.hostFingerprint.ifEmpty { null },
-            sshKey = if (cfg.authType == SshConfig.AUTH_SSH_KEY) cfg.sshKey else ""
+            sshKey = if (cfg.authType == SshConfig.AUTH_SSH_KEY) cfg.sshKey else "",
+            execTimeoutMs = execTimeoutMs,
+            via = via
         )
         ControlResponseParser.parse(output)
     }

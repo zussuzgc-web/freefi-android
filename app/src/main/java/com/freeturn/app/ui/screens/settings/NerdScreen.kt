@@ -21,11 +21,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,10 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.CoreCommand
+import com.freeturn.app.data.AppPreferences
 import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.config.toCoreJson
 import com.freeturn.app.domain.proxy.ProxyEngine
 import com.freeturn.app.data.server.Server
+import com.freeturn.app.service.VkTokenRefresher
 import com.freeturn.app.domain.server.ServerCommand
 import com.freeturn.app.domain.server.ServerStartOptions
 import com.freeturn.app.data.HapticUtil
@@ -55,6 +61,8 @@ import com.freeturn.app.viewmodel.server.ServerHubState
 import com.freeturn.app.viewmodel.server.ServerViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import com.freeturn.app.ui.theme.Spacing
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 /** Тег релиза приходит и как "1.0.3", и как "v1.0.3" - нормализуем без "vv". */
@@ -247,8 +255,16 @@ private fun NerdStateRow(label: String, value: String, mono: Boolean = false) {
 @Composable
 private fun LaunchParamsCard(server: Server, privacyMode: Boolean) {
     val engine: ProxyEngine = koinInject()
+    val prefs: AppPreferences = koinInject()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var silentResult by remember { mutableStateOf<String?>(null) }
+    // Токен живёт только в prefs: показывается маскированным (см. CoreCommand).
+    val vkAuth by prefs.vkAuthFlow.collectAsStateWithLifecycle(initialValue = null)
     val serverCmd = remember(server, privacyMode) { serverCommandLine(server, privacyMode) }
-    val clientCmd = remember(server, privacyMode) { clientCommandLine(engine, server, privacyMode) }
+    val clientCmd = remember(server, privacyMode, vkAuth) {
+        clientCommandLine(engine, server, privacyMode, vkAuth?.token.orEmpty())
+    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -259,6 +275,103 @@ private fun LaunchParamsCard(server: Server, privacyMode: Boolean) {
             verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
             Text(stringResource(R.string.nerd_launch_params), style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (vkAuth?.token.isNullOrBlank()) stringResource(R.string.vk_auth_required)
+                else stringResource(R.string.vk_auth_ok),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = {
+                // Окно входа поверх текущего экрана: ручной посев сессии VK ID
+                // в куках WebView приложения для тихого refresh'а.
+                com.freeturn.app.domain.proxy.ProxyStore.setVkLoginNeeded(true)
+            }) {
+                Text(stringResource(R.string.vk_login_again))
+            }
+            val autoclickOn = remember {
+                android.provider.Settings.Secure.getString(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                )?.contains(context.packageName) == true
+            }
+            Text(
+                if (autoclickOn) stringResource(R.string.vk_autoclick_on)
+                else stringResource(R.string.vk_autoclick_off),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (!autoclickOn) {
+                TextButton(onClick = {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }) {
+                    Text(stringResource(R.string.vk_autoclick_enable))
+                }
+            }
+            val runningText = stringResource(R.string.vk_silent_running)
+            val okText = stringResource(R.string.vk_silent_ok)
+            val failText = stringResource(R.string.vk_silent_fail)
+            val overlayText = stringResource(R.string.vk_silent_need_overlay)
+            val testClickText = stringResource(R.string.vk_autoclick_test)
+            TextButton(onClick = {
+                // Тест пути обновления через браузер: флаг автонажатия + браузер,
+                // как это делает ProxyService при перезапуске VPN с старым токеном.
+                com.freeturn.app.domain.proxy.ProxyStore.setVkAutoClick(true)
+                context.startActivity(
+                    android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(com.freeturn.app.domain.vkauth.VkOAuth.AUTHORIZE_URL)
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                scope.launch {
+                    delay(20_000)
+                    if (com.freeturn.app.domain.proxy.ProxyStore.vkAutoClick.value) {
+                        silentResult = testClickText
+                        com.freeturn.app.domain.proxy.ProxyStore.setVkLoginNeeded(true)
+                    }
+                }
+            }) {
+                Text(stringResource(R.string.vk_autoclick_test))
+            }
+            TextButton(onClick = {
+                scope.launch {
+                    // Без «Поверх других окон» SPA VK ID в невидимом WebView
+                    // не оживает: сначала разрешение, потом попытка.
+                    if (android.os.Build.VERSION.SDK_INT >= 26 &&
+                        !android.provider.Settings.canDrawOverlays(context)
+                    ) {
+                        silentResult = overlayText
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:${context.packageName}")
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        return@launch
+                    }
+                    silentResult = runningText
+                    val outcome = VkTokenRefresher(context).refresh()
+                    if (outcome != null) {
+                        prefs.saveVkAuth(outcome.first, outcome.second)
+                        silentResult = okText
+                    } else {
+                        silentResult = failText
+                    }
+                }
+            }) {
+                Text(stringResource(R.string.vk_silent_test))
+            }
+            silentResult?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             LaunchParamBlock(stringResource(R.string.nerd_launch_server), serverCmd)
             LaunchParamBlock(stringResource(R.string.nerd_launch_client), clientCmd)
         }
@@ -278,8 +391,17 @@ private fun LaunchParamBlock(label: String, commandLine: String) {
 }
 
 /** Строку argv собирает само ядро - показанная команда совпадает с запускаемой. */
-private fun clientCommandLine(engine: ProxyEngine, server: Server, privacy: Boolean): String =
-    runCatching { engine.configToArgs(server.client.toCoreJson(server.opts)) }
+private fun clientCommandLine(
+    engine: ProxyEngine,
+    server: Server,
+    privacy: Boolean,
+    vkUserToken: String
+): String =
+    runCatching {
+        engine.configToArgs(
+            server.client.copy(vkUserToken = vkUserToken).toCoreJson(server.opts)
+        )
+    }
         .fold(
             onSuccess = { CoreCommand.redact(it, privacy) },
             onFailure = { "-" }

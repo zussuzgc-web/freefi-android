@@ -70,8 +70,7 @@ fun ServerDetailScreen(
     onOpenConnectionMode: (String) -> Unit,
     onOpenServerSettings: (String) -> Unit,
     onOpenNerdInfo: (String) -> Unit,
-    onOpenSshSetup: () -> Unit,
-    onCloned: (String) -> Unit
+    onOpenSshSetup: () -> Unit
 ) {
     val context = LocalContext.current
     val snapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
@@ -147,11 +146,7 @@ fun ServerDetailScreen(
                         HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
                         serverViewModel.stopServer()
                     },
-                    onRename = { showRename = true },
-                    onClone = {
-                        HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
-                        settingsViewModel.cloneServer(serverId, onCloned)
-                    }
+                    onRename = { showRename = true }
                 )
             }
         },
@@ -336,8 +331,7 @@ private fun ServerHubActionsFab(
     onInstall: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onRename: () -> Unit,
-    onClone: () -> Unit
+    onRename: () -> Unit
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
 
@@ -388,11 +382,6 @@ private fun ServerHubActionsFab(
             onClick = { expanded = false; onRename() },
             icon = { Icon(painterResource(R.drawable.edit_24px), contentDescription = null) },
             text = { Text(stringResource(R.string.menu_rename_server)) }
-        )
-        FloatingActionButtonMenuItem(
-            onClick = { expanded = false; onClone() },
-            icon = { Icon(painterResource(R.drawable.content_copy_24px), contentDescription = null) },
-            text = { Text(stringResource(R.string.menu_clone_server)) }
         )
     }
 }

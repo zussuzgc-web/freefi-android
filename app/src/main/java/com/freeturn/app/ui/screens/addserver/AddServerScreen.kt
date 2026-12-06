@@ -55,19 +55,17 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 /**
- * Экран "Добавить сервер" (вкладка "+"). Self-hosted уводит в мастер установки
- * (SSH -> опросник -> установка) - сервер создаётся только после его успешного
- * завершения. Ручная настройка создаёт пустой сервер по имени - дальше пользователь
- * настраивает его сам в хабе. Импорт — по share-ссылке (freefi://, legacy freeturn://;
- * вставка из буфера,
- * QR-сканер); из файла ещё не реализован.
+ * Экран "Добавить сервер" (вкладка "+"). Ручная настройка создаёт пустой сервер
+ * по имени - дальше пользователь настраивает его сам в хабе. Импорт — по
+ * share-ссылке (freefi://, legacy freeturn://; вставка из буфера, QR-сканер);
+ * из файла ещё не реализован.
  */
 @Composable
 fun AddServerScreen(
     settingsViewModel: SettingsViewModel,
-    onSelfHosted: () -> Unit,
     onManualCreate: (String) -> Unit,
-    onScanQr: () -> Unit
+    onScanQr: () -> Unit,
+    onOpenMyLinks: () -> Unit
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
@@ -140,21 +138,13 @@ fun AddServerScreen(
                 SettingsGroup {
                     SettingsGroupItem(0, 4) {
                         SettingsEntryRow(
-                            iconRes = R.drawable.host_24px,
-                            title = stringResource(R.string.add_self_hosted_title),
-                            subtitle = stringResource(R.string.add_self_hosted_desc),
-                            onClick = onSelfHosted
-                        )
-                    }
-                    SettingsGroupItem(1, 4) {
-                        SettingsEntryRow(
                             iconRes = R.drawable.tune_24px,
                             title = stringResource(R.string.add_manual_title),
                             subtitle = stringResource(R.string.add_manual_desc),
                             onClick = { showManualDialog = true }
                         )
                     }
-                    SettingsGroupItem(2, 4) {
+                    SettingsGroupItem(1, 4) {
                         SettingsEntryRow(
                             iconRes = R.drawable.qr_code_scanner_24px,
                             title = stringResource(R.string.add_from_qr_title),
@@ -162,12 +152,20 @@ fun AddServerScreen(
                             onClick = onScanQr
                         )
                     }
-                    SettingsGroupItem(3, 4) {
+                    SettingsGroupItem(2, 4) {
                         SettingsEntryRow(
                             iconRes = R.drawable.description_24px,
                             title = stringResource(R.string.add_restore_title),
                             subtitle = stringResource(R.string.add_restore_desc),
                             onClick = { restoreLauncher.launch(arrayOf("*/*")) }
+                        )
+                    }
+                    SettingsGroupItem(3, 4) {
+                        SettingsEntryRow(
+                            iconRes = R.drawable.link_24px,
+                            title = stringResource(R.string.add_mylinks_title),
+                            subtitle = stringResource(R.string.add_mylinks_desc),
+                            onClick = onOpenMyLinks
                         )
                     }
                 }

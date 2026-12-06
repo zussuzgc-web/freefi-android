@@ -10,10 +10,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -31,30 +27,36 @@ import com.freeturn.app.ui.components.BusyProgressIndicator
 internal fun UpdateDialogs(
     updateState: UpdateState,
     suppressAvailablePrompt: Boolean,
+    dismissedVersion: String?,
+    onDismissVersion: (String?) -> Unit,
+    onSnooze: (String) -> Unit,
     onDownload: () -> Unit,
     onInstall: () -> Unit,
     onReset: () -> Unit
 ) {
     val context = LocalContext.current
-    // Версия, для которой диалог "Доступно обновление" отклонён:
-    // следующая версия покажет диалог заново.
-    var dismissedVersion by rememberSaveable { mutableStateOf<String?>(null) }
 
     when (val state = updateState) {
         is UpdateState.Available -> if (!suppressAvailablePrompt && dismissedVersion != state.version) {
             AlertDialog(
-                onDismissRequest = { dismissedVersion = state.version },
+                onDismissRequest = {
+                    onDismissVersion(state.version)
+                    onSnooze(state.version)
+                },
                 title = { Text(stringResource(R.string.update_available_title)) },
                 text = { Text(stringResource(R.string.update_available, state.version)) },
                 confirmButton = {
                     TextButton(onClick = {
                         HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
-                        dismissedVersion = state.version
+                        onDismissVersion(state.version)
                         onDownload()
                     }) { Text(stringResource(R.string.update_download)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { dismissedVersion = state.version }) {
+                    TextButton(onClick = {
+                        onDismissVersion(state.version)
+                        onSnooze(state.version)
+                    }) {
                         Text(stringResource(R.string.cancel))
                     }
                 }

@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -42,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.config.ObfProfile
+import com.freeturn.app.data.config.RtcMethod
+import com.freeturn.app.domain.vkauth.VkCallCreator
 import com.freeturn.app.ui.components.EmptyState
 import com.freeturn.app.ui.components.InlineErrorCard
 import com.freeturn.app.ui.components.ProtocolPills
@@ -61,6 +64,7 @@ fun ImportSheet(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val privacyMode by viewModel.privacyMode.collectAsStateWithLifecycle()
+    val uriHandler = LocalUriHandler.current
 
     if (state.parseError) {
         AlertDialog(
@@ -156,12 +160,28 @@ fun ImportSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (state.duplicateOwner) {
-                ImportWarning(stringResource(R.string.import_duplicate_owner))
-            } else if (state.duplicateConf) {
-                ImportWarning(stringResource(R.string.import_duplicate_conf))
-            } else if (state.duplicateAddress) {
-                ImportWarning(stringResource(R.string.import_duplicate_address))
+            if (state.vkLink.isBlank() && !RtcMethod.isRtc(link.rtcMethod)) {
+                TextButton(
+                    onClick = viewModel::createVkCall,
+                    enabled = !state.saving && !state.vkCreating
+                ) {
+                    if (state.vkCreating) {
+                        LoadingIndicator(modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(Spacing.xs))
+                    }
+                    Text(stringResource(R.string.vk_call_create_button))
+                }
+            }
+
+            if (state.vkNeedsAuth) {
+                InlineErrorCard(stringResource(R.string.vk_call_need_auth))
+            }
+
+            if (state.vkCreateError) {
+                InlineErrorCard(stringResource(R.string.vk_call_create_error))
+                TextButton(onClick = { uriHandler.openUri(VkCallCreator.CALLS_OPEN_URL) }) {
+                    Text(stringResource(R.string.vk_call_open))
+                }
             }
 
             if (state.saveError) {
@@ -170,18 +190,13 @@ fun ImportSheet(
 
             Button(
                 onClick = { viewModel.confirm(fallbackName) },
-                enabled = state.canConfirm || state.duplicateOwner,
+                enabled = state.canConfirm,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (state.saving) {
                     LoadingIndicator(modifier = Modifier.size(24.dp))
                 } else {
-                    Text(
-                        stringResource(
-                            if (state.duplicateOwner) R.string.import_understood
-                            else R.string.import_confirm
-                        )
-                    )
+                    Text(stringResource(R.string.import_confirm))
                 }
             }
         }
@@ -211,30 +226,6 @@ private fun AddressChip(peer: String) {
                 style = MaterialTheme.typography.bodyLarge,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-/** Тональный баннер-предупреждение (tertiaryContainer) - дубликат конфига/адреса. */
-@Composable
-private fun ImportWarning(text: String) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(modifier = Modifier.padding(Spacing.lg), verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                painterResource(R.drawable.info_24px),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer
-            )
-            Spacer(Modifier.width(Spacing.md))
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onTertiaryContainer
             )
         }
     }

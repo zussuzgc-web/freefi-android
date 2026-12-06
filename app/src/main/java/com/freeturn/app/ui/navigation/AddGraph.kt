@@ -11,9 +11,9 @@ import com.freeturn.app.ui.screens.share.QrScannerScreen
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 
 /**
- * Вкладка "+": мастер self-hosted живёт целиком в этом графе. Кросс-графовый push
- * (хаб из вкладки "+") ломал restoreState при переключении вкладок - сервер создаётся
- * мастером, в конце переходим на главную.
+ * Вкладка "+". Пункт "Свой сервер" (мастер SSH-установки, SelfHostedSetup)
+ * скрыт из UI по требованию, роут оставлен. Ручная настройка создаёт пустой
+ * сервер, в конце переходим на его хаб.
  */
 internal fun NavGraphBuilder.addGraph(
     navController: NavHostController,
@@ -23,7 +23,6 @@ internal fun NavGraphBuilder.addGraph(
         composable<AddServer> { entry ->
             AddServerScreen(
                 settingsViewModel = settingsViewModel,
-                onSelfHosted = { if (entry.isResumed()) navController.navigate(SelfHostedSetup) },
                 // Ручная настройка: создаём пустой сервер и уводим в его хаб. Хаб живёт в
                 // графе настроек - тот же tab-switch + singleTop-push, что у HomeScreen
                 // (кросс-графовый push ломает restoreState вкладок).
@@ -33,7 +32,13 @@ internal fun NavGraphBuilder.addGraph(
                         navController.navigate(ServerDetail(id)) { launchSingleTop = true }
                     }
                 },
-                onScanQr = { if (entry.isResumed()) navController.navigate(QrScanner) }
+                onScanQr = { if (entry.isResumed()) navController.navigate(QrScanner) },
+                // «Мои ссылки» живут в графе настроек: тот же tab-switch + push, что
+                // и у хаба вручную созданного сервера.
+                onOpenMyLinks = {
+                    navController.navigateToTab(SettingsGraph)
+                    navController.navigate(MyLinks) { launchSingleTop = true }
+                }
             )
         }
         composable<QrScanner> {

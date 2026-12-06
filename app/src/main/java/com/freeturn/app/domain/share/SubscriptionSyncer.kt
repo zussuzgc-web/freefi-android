@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Хранит срок на диске - он переживает рестарты и не теряется без сети.
  */
 class SubscriptionSyncer(
+    private val appContext: android.content.Context,
     private val prefs: AppPreferences,
     private val statusd: StatusdClient
 ) {
@@ -49,6 +50,31 @@ class SubscriptionSyncer(
                 it.copy(client = it.client.copy(subscriptionExpiresEpoch = fresh))
             }
         }
+        // Разовые напоминания о подписке (3 дня / 1 день) - событие-driven на sync.
+        com.freeturn.app.domain.share.SubscriptionReminders.check(
+            appContext, prefs, live.expiresEpoch
+        )
         return live
+    }
+
+    /**
+     * Получить комнату «Быстрого RTC» и положить её в текущий сервер.
+     * null = успех, иначе готовое сообщение для лога/пользователя.
+     */
+    suspend fun ensureFastRoom(serverId: String? = null): String? {
+        val snap = prefs.serversSnapshot.first()
+        val target = serverId?.let { id -> snap.list.firstOrNull { it.id == id } }
+            ?: snap.active ?: snap.list.firstOrNull() ?: return "Нет активного сервера"
+        val cid = target.client.clientId.trim()
+        if (cid.isBlank()) return "Нет ID подписки"
+        val installId = prefs.payInstallId()
+        val room = statusd.fetchFastRoom(target, installId)
+            ?: return "Сервер не выдал RTC-комнату (проверьте подписку и соединение)"
+        if (room.room != target.client.rtcRoom || room.key != target.client.rtcKey) {
+            prefs.updateServer(target.id) {
+                it.copy(client = it.client.copy(rtcRoom = room.room, rtcKey = room.key))
+            }
+        }
+        return null
     }
 }

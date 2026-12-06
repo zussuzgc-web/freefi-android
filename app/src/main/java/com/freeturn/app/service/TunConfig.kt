@@ -41,9 +41,10 @@ fun VpnService.Builder.applyTunnel(
     val packages = splitTunnelSelection(cfg.splitTunnelMode, cfg.splitTunnelApps)
         .filter { context.isPackageInstalled(it) }
     when (cfg.splitTunnelMode) {
-        // Своё имя не добавляем: сокеты ядра и так вне туннеля через protect().
-        // Исключение - хотспот: в туннель ходит сам SOCKS5-сервер, и своё имя нужно
-        // именно добавить - в пользовательском списке его может не быть вовсе.
+        // Свой трафик (встроенные WebView: вход в ВК, капчи) в туннель не
+        // гоняем: долгие соединения VK ID через релей рвутся. Сокетам ядра
+        // прямые пути и так даёт protect(); исключение - хотспот: в туннель
+        // ходит сам SOCKS5-сервер, и своё имя нужно именно добавить.
         SplitTunnelMode.INCLUDE -> {
             val allowed =
                 if (hotspot) packages + context.packageName
@@ -52,10 +53,16 @@ fun VpnService.Builder.applyTunnel(
         }
         // Своё имя пользователь мог выбрать руками - при хотспоте это выключило бы
         // раздачу, оставив клиентам прямой канал.
-        SplitTunnelMode.EXCLUDE ->
-            packages.filter { !(hotspot && it == context.packageName) }
-                .forEach { addDisallowedApplication(it) }
-        else -> Unit
+        SplitTunnelMode.EXCLUDE -> {
+            val excluded =
+                if (hotspot) packages.filter { it != context.packageName }
+                else packages + context.packageName
+            excluded.distinct().forEach { addDisallowedApplication(it) }
+        }
+        else -> if (!hotspot) {
+            // Полный туннель: только своё приложение наружу, всё остальное - в туннель.
+            addDisallowedApplication(context.packageName)
+        }
     }
 }
 

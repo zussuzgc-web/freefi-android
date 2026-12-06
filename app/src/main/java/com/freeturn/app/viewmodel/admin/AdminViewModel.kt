@@ -14,17 +14,23 @@ import com.freeturn.app.data.server.Server
 import com.freeturn.app.data.server.ServersSnapshot
 import com.freeturn.app.data.share.ShareInfo
 import com.freeturn.app.data.share.ShareLinkBuilder
+import com.freeturn.app.data.share.SharedClient
+import com.freeturn.app.data.share.WgPeer
 import com.freeturn.app.domain.admin.FleetOutage
 import com.freeturn.app.domain.server.ServerCommandException
 import com.freeturn.app.domain.server.ServerErrorCode
 import com.freeturn.app.domain.share.ShareRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -55,7 +61,11 @@ data class AdminClient(
 data class AdminServerRef(
     val id: String,
     val name: String,
-    val address: String = ""
+    val address: String = "",
+    /** На сервере настроен SSH — на нём можно регистрировать клиентов. */
+    val hasSsh: Boolean = false,
+    /** Сервер активен в приложении — по умолчанию предлагается в выборе при создании. */
+    val isActive: Boolean = false
 )
 
 @Serializable
@@ -96,6 +106,9 @@ class AdminViewModel(
     private val shareRepo: ShareRepository
 ) : AndroidViewModel(application) {
 
+    /** Режим изменения срока: продлить от срока, установить заново от текущего момента, убавить. */
+    enum class ExtendMode { EXTEND, SET, SUBTRACT }
+
     companion object {
         /** Сентинел бессрочной подписки: минус-значение в длительности. */
         const val UNLIMITED_MINUTES = -1
@@ -103,7 +116,9 @@ class AdminViewModel(
         const val POLL_INTERVAL_MS = 30_000L
         /** Окно онлайн-статуса: handshake младше этого возраста = клиент сейчас в VPN. */
         const val ONLINE_WINDOW_SECONDS = 180L
-        val UNLIMITED_EXPIRY: Instant = Instant.parse("9999-12-31T23:59:59Z")
+        private const val REFRESH_DIRECT_TIMEOUT_MS = 15_000
+        private const val REFRESH_JUMP_TIMEOUT_MS = 30_000
+        val UNLIMITED_EXPIRY: Instant = AdminClientMerge.UNLIMITED_EXPIRY
 
         fun isUnlimited(expiresAt: String): Boolean = try {
             !Instant.parse(expiresAt).isBefore(UNLIMITED_EXPIRY)
@@ -175,6 +190,12 @@ class AdminViewModel(
     /** Epoch первого наблюдения «все офлайн»; null - флот не в обрыве. */
     private var fleetDownSinceEpoch: Long? = null
 
+    /** Сериализация обновлений панели: параллельные вызовы не перетирают записи клиентов. */
+    private val refreshMutex = Mutex()
+
+    /** id сервера, через который последний раз удачно прошёл jump-fallback. */
+    @Volatile private var lastGoodJumpId: String? = null
+
     init {
         _state.value = _state.value.copy(hiddenServerIds = loadHiddenIds())
         val loggedIn = adminPrefs.getBoolean("logged_in", false)
@@ -189,7 +210,13 @@ class AdminViewModel(
             prefs.serversSnapshot.collect { snapshot ->
                 _state.value = _state.value.copy(
                     servers = snapshot.list.map {
-                        AdminServerRef(it.id, it.name, it.client.serverAddress)
+                        AdminServerRef(
+                            it.id,
+                            it.name,
+                            it.client.serverAddress,
+                            hasSsh = it.ssh.ip.isNotBlank(),
+                            isActive = it.id == snapshot.activeId
+                        )
                     }
                 )
                 maybeRecoverClients()
@@ -204,6 +231,13 @@ class AdminViewModel(
         }
         adminPrefs.edit().putBoolean("logged_in", true).apply()
         _state.value = _state.value.copy(isLoggedIn = true, error = null, hiddenServerIds = loadHiddenIds())
+        // Пункт «Чат поддержки» в настройках появляется после первого успешного
+        // входа с настроенным SSH и НЕ исчезает при выходе из панели.
+        viewModelScope.launch {
+            if (serversWithSsh(prefs.serversSnapshot.first()).isNotEmpty()) {
+                adminPrefs.edit().putBoolean("chat_visible", true).apply()
+            }
+        }
         loadClients()
         return true
     }
@@ -221,6 +255,91 @@ class AdminViewModel(
         _state.value = _state.value.copy(notice = null)
     }
 
+    /** Статус работы с баннером объявления (для кнопки/диалога панели). */
+    private var noticeJob: Job? = null
+    private val _noticeBusy = MutableStateFlow(false)
+    val noticeBusy: StateFlow<Boolean> = _noticeBusy.asStateFlow()
+
+    /**
+     * Объявление для баннера приложения: пишем на ВСЕ серверы с SSH (fetch идёт
+     * с payHost-статус дэмона, а он может быть любым из них). Первое чистое
+     * сообщение об успехе - как и в других админ-действиях).
+     */
+    fun publishAppNotice(text: String) {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 500) return
+        if (noticeJob?.isActive == true) return
+        viewModelScope.launch {
+            _noticeBusy.value = true
+            try {
+                val servers = serversWithSsh(prefs.serversSnapshot.first())
+                if (servers.isEmpty()) {
+                    _state.value = _state.value.copy(error = "Нет сервера с настроенным SSH")
+                    return@launch
+                }
+                var ok = 0
+                val errs = mutableListOf<String>()
+                for (server in servers) {
+                    shareRepo.noticeSet(server.ssh, t).fold(
+                        onSuccess = { ok++ },
+                        onFailure = { e -> errs.add("${server.name}: ${e.message}") }
+                    )
+                }
+                when {
+                    ok == 0 -> _state.value = _state.value.copy(
+                        error = "Не удалось: " + errs.joinToString("; ")
+                    )
+                    errs.isEmpty() -> _state.value = _state.value.copy(
+                        notice = "Объявление включено на $ok сервер(ах)."
+                    )
+                    else -> _state.value = _state.value.copy(
+                        notice = "Включено на $ok сервер(ах), есть сбойные.",
+                        error = errs.joinToString("; ")
+                    )
+                }
+            } finally {
+                _noticeBusy.value = false
+            }
+        }
+    }
+
+    /** Снять объявление со всех серверов. */
+    fun turnOffAppNotice() {
+        if (noticeJob?.isActive == true) return
+        viewModelScope.launch {
+            _noticeBusy.value = true
+            try {
+                val servers = serversWithSsh(prefs.serversSnapshot.first())
+                if (servers.isEmpty()) {
+                    _state.value = _state.value.copy(error = "Нет сервера с настроенным SSH")
+                    return@launch
+                }
+                var ok = 0
+                val errs = mutableListOf<String>()
+                for (server in servers) {
+                    shareRepo.noticeOff(server.ssh).fold(
+                        onSuccess = { ok++ },
+                        onFailure = { e -> errs.add("${server.name}: ${e.message}") }
+                    )
+                }
+                when {
+                    ok == 0 -> _state.value = _state.value.copy(
+                        error = "Не удалось: " + errs.joinToString("; ")
+                    )
+                    errs.isEmpty() -> _state.value = _state.value.copy(
+                        notice = "Объявление отключено на $ok сервер(ах)."
+                    )
+                    else -> _state.value = _state.value.copy(
+                        notice = "Отключено на $ok сервер(ах), есть сбойные.",
+                        error = errs.joinToString("; ")
+                    )
+                }
+            } finally {
+                _noticeBusy.value = false
+            }
+        }
+    }
+
     fun generateClientId(): String = ClientId.generate()
 
     fun loadClients() {
@@ -230,8 +349,13 @@ class AdminViewModel(
         } catch (e: Exception) {
             emptyList()
         }
-        _state.value = _state.value.copy(clients = clients)
-        if (clients.isEmpty()) maybeRecoverClients()
+        // Старые зеркала могли накопить дубли/фантомные бессрочные: нормализуем при чтении.
+        val cleaned = AdminClientMerge.collapseLegacyPhantoms(AdminClientMerge.dedupeClients(clients))
+        _state.value = _state.value.copy(clients = cleaned)
+        if (cleaned != clients) {
+            saveClients(cleaned)
+        }
+        if (cleaned.isEmpty()) maybeRecoverClients()
         refreshRegistrationStatus()
     }
 
@@ -283,6 +407,7 @@ class AdminViewModel(
      */
     private suspend fun buildRecoveredClients(servers: List<Server>): List<AdminClient>? {
         val byKey = linkedMapOf<String, AdminClient>()
+        val orphanMirror = mutableListOf<AdminClient>()
         var anyData = false
         for (server in servers) {
             val allowlist = shareRepo.listShared(server.ssh).getOrNull()
@@ -320,7 +445,7 @@ class AdminViewModel(
                         id = c.clientId,
                         name = c.name.ifBlank { existing?.name.orEmpty() },
                         created_at = existing?.created_at ?: "",
-                        expires_at = expiryString(c.expiresEpoch),
+                        expires_at = mergeExpiry(existing?.expires_at, expiryString(c.expiresEpoch)),
                         blocked = existing?.blocked ?: false,
                         active = existing?.active ?: true,
                         wg_pubkey = existing?.wg_pubkey,
@@ -333,20 +458,44 @@ class AdminViewModel(
                 }
             }
             for (m in mirror) {
+                // Зеркало общее на все серверы: записи чужого сервера пропускаем -
+                // их правда подгребается в цикле их собственного сервера.
+                if (m.serverId.isBlank()) {
+                    if (allowlist != null) orphanMirror += m
+                    continue
+                }
+                if (allowlist == null || m.serverId != server.id) continue
                 val key = serverKey(server.id, m.id)
-                val cur = byKey[key]
-                byKey[key] = if (cur == null) {
-                    m.copy(serverId = server.id, serverName = server.name, serverAddress = server.client.serverAddress)
-                } else cur.copy(
+                val cur = byKey[key] ?: continue
+                byKey[key] = cur.copy(
                     created_at = m.created_at.ifEmpty { cur.created_at },
+                    expires_at = mergeExpiry(cur.expires_at, m.expires_at),
                     blocked = m.blocked,
                     vk_link = m.vk_link
                 )
             }
         }
+        if (anyData) {
+            for (m in orphanMirror) {
+                val key = byKey.keys.firstOrNull { it.endsWith("/" + m.id) }
+                if (key == null) {
+                    byKey[serverKey("", m.id)] = m
+                } else {
+                    val cur = byKey[key]!!
+                    byKey[key] = cur.copy(
+                        created_at = m.created_at.ifEmpty { cur.created_at },
+                        expires_at = mergeExpiry(cur.expires_at, m.expires_at),
+                        blocked = m.blocked,
+                        vk_link = m.vk_link
+                    )
+                }
+            }
+        }
         return if (byKey.values.isEmpty()) (if (anyData) emptyList() else null)
-        else byKey.values.toList()
+        else AdminClientMerge.dedupeClients(byKey.values.toList())
     }
+
+    private fun mergeExpiry(vararg values: String?): String = AdminClientMerge.mergeExpiry(*values)
 
     private fun expiryString(epoch: Long?): String =
         if (epoch == null || epoch <= 0) UNLIMITED_EXPIRY.toString()
@@ -365,7 +514,15 @@ class AdminViewModel(
         }
     }
 
-    fun createClient(name: String, durationMinutes: Int, clientId: String, vkLink: String = "", wgPubkey: String? = null, wgIp: String? = null) {
+    fun createClient(
+        name: String,
+        durationMinutes: Int,
+        clientId: String,
+        vkLink: String = "",
+        wgPubkey: String? = null,
+        wgIp: String? = null,
+        serverId: String? = null
+    ) {
         if (_state.value.creating) return
         if (_state.value.clients.any { it.id == clientId }) {
             _state.value = _state.value.copy(error = "Клиент уже существует")
@@ -373,7 +530,8 @@ class AdminViewModel(
         }
         _state.value = _state.value.copy(creating = true, error = null)
         viewModelScope.launch {
-            val server = prefs.serversSnapshot.first().active
+            val snapshot = prefs.serversSnapshot.first()
+            val server = snapshot.list.firstOrNull { it.id == serverId } ?: snapshot.active
 
             var registrationError: String? = null
             var wgPub = wgPubkey
@@ -386,41 +544,21 @@ class AdminViewModel(
 
             val ssh = server?.ssh?.takeIf { it.ip.isNotBlank() }
             if (ssh != null) {
-                // Без тихого фолбэка: ошибка shareInfo в WG-бэкенде превращается в
-                // «прокси-ссылку без туннеля» (реальный IP у гостя). Лучше честный отказ.
-                val info = shareRepo.shareInfo(ssh)
-                info.onSuccess { share ->
-                    if (share.wgBackend) {
-                        shareRepo.addPeer(ssh, name, ClientConfig.DEFAULT_LOCAL_PORT, clientId, expireUnix)
-                            .onSuccess { peer ->
-                                wgPub = peer.pubkey
-                                wgIpAddress = peer.ip
-                            }
-                            .onFailure { e ->
-                                val code = (e as? ServerCommandException)?.code
-                                if (code == ServerErrorCode.LINK_ALREADY_USED) {
-                                    registrationError = "Клиент уже зарегистрирован, но его WG-конфиг недоступен. Создайте клиента заново."
-                                } else {
-                                    val detail = (e as? ServerCommandException)?.message ?: e.message
-                                    registrationError = detail?.takeIf { it.isNotBlank() } ?: "SSH ошибка"
-                                }
-                            }
-                    } else {
-                        shareRepo.addClient(ssh, name, clientId, expireUnix)
-                            .onFailure { e ->
-                                val code = (e as? ServerCommandException)?.code
-                                if (code != ServerErrorCode.LINK_ALREADY_USED) {
-                                    val detail = (e as? ServerCommandException)?.message ?: e.message
-                                    registrationError = detail?.takeIf { it.isNotBlank() } ?: "SSH ошибка"
-                                }
-                            }
+                var outcome = registerNewClient(ssh, null, name, clientId, expireUnix)
+                if (outcome.error != null && !outcome.connected) {
+                    for (jump in jumpCandidates(server, snapshot)) {
+                        val retry = registerNewClient(ssh, jump.ssh, name, clientId, expireUnix)
+                        if (retry.error == null) {
+                            outcome = retry
+                            lastGoodJumpId = jump.id
+                            break
+                        }
+                        if (jump.id == lastGoodJumpId) lastGoodJumpId = null
                     }
                 }
-                info.onFailure { e ->
-                    val detail = (e as? ServerCommandException)?.message ?: e.message
-                    registrationError =
-                        detail?.takeIf { it.isNotBlank() } ?: "не удалось получить параметры сервера (share-info)"
-                }
+                wgPub = outcome.pub ?: wgPub
+                wgIpAddress = outcome.ip ?: wgIpAddress
+                registrationError = outcome.error
             }
 
             val client = AdminClient(
@@ -457,6 +595,69 @@ class AdminViewModel(
             if (stateError == null) generateShareLink(client)
             refreshRegistrationStatus()
         }
+    }
+
+    /** Итог регистрации нового клиента на сервере: pub/ip WG-пира или причина ошибки. */
+    private class NewClientRegistration(
+        val pub: String? = null,
+        val ip: String? = null,
+        /** Связь с сервером установлена (shareInfo прошёл) — ошибка серверная, jump не поможет. */
+        val connected: Boolean = false,
+        val error: String? = null
+    )
+
+    /**
+     * Регистрация нового клиента на сервере (прямо или через [via] jump).
+     * Без тихого фолбэка: ошибка shareInfo в WG-бэкенде превращается в
+     * «прокси-ссылку без туннеля» (реальный IP у гостя). Лучше честный отказ.
+     */
+    private suspend fun registerNewClient(
+        ssh: SshConfig,
+        via: SshConfig?,
+        name: String,
+        clientId: String,
+        expireUnix: Long
+    ): NewClientRegistration {
+        val info = shareRepo.shareInfo(ssh, via = via)
+        info.onSuccess { share ->
+            return if (share.wgBackend) {
+                shareRepo.addPeer(ssh, name, ClientConfig.DEFAULT_LOCAL_PORT, clientId, expireUnix, via = via)
+                    .fold(
+                        onSuccess = { NewClientRegistration(pub = it.pubkey, ip = it.ip, connected = true) },
+                        onFailure = { e ->
+                            val code = (e as? ServerCommandException)?.code
+                            if (code == ServerErrorCode.LINK_ALREADY_USED) {
+                                NewClientRegistration(connected = true, error = "Клиент уже зарегистрирован, но его WG-конфиг недоступен. Создайте клиента заново.")
+                            } else {
+                                val detail = (e as? ServerCommandException)?.message ?: e.message
+                                NewClientRegistration(connected = true, error = detail?.takeIf { it.isNotBlank() } ?: "SSH ошибка")
+                            }
+                        }
+                    )
+            } else {
+                shareRepo.addClient(ssh, name, clientId, expireUnix, via = via)
+                    .fold(
+                        onSuccess = { NewClientRegistration(connected = true) },
+                        onFailure = { e ->
+                            val code = (e as? ServerCommandException)?.code
+                            if (code != ServerErrorCode.LINK_ALREADY_USED) {
+                                val detail = (e as? ServerCommandException)?.message ?: e.message
+                                NewClientRegistration(connected = true, error = detail?.takeIf { it.isNotBlank() } ?: "SSH ошибка")
+                            } else {
+                                NewClientRegistration(connected = true)
+                            }
+                        }
+                    )
+            }
+        }
+        info.onFailure { e ->
+            val detail = (e as? ServerCommandException)?.message ?: e.message
+            return NewClientRegistration(
+                error = detail?.takeIf { it.isNotBlank() }
+                    ?: "не удалось получить параметры сервера (share-info)"
+            )
+        }
+        return NewClientRegistration(error = "не удалось получить параметры сервера (share-info)")
     }
 
     fun reregisterClient(clientId: String) {
@@ -566,6 +767,89 @@ class AdminViewModel(
         }
     }
 
+    /** Результат опроса одного сервера: list == null - не ответили (прямой и jump-пути). */
+    private class ServerTruth(
+        val server: Server,
+        val list: Pair<List<WgPeer>, List<SharedClient>>? = null,
+        val mirror: List<AdminClient> = emptyList(),
+        val errorMessage: String? = null
+    ) {
+        val failed: Boolean get() = list == null
+    }
+
+    /** Кандидаты jump через другие серверы: последний удачный первым, остальные следом. */
+    private fun jumpCandidates(server: Server, snapshot: ServersSnapshot): List<Server> {
+        val others = serversWithSsh(snapshot).filter { it.id != server.id }
+        val remembered = lastGoodJumpId?.let { id -> others.firstOrNull { it.id == id } }
+        return if (remembered != null) listOf(remembered) + (others - remembered) else others
+    }
+
+    private fun describeFailure(e: Throwable?): String? =
+        (e as? ServerCommandException)?.message?.takeIf { it.isNotBlank() } ?: e?.message
+
+    private suspend fun fetchServerTruth(
+        server: Server,
+        snapshot: ServersSnapshot,
+        withMirror: Boolean
+    ): ServerTruth {
+        var list: Pair<List<WgPeer>, List<SharedClient>>? = null
+        var errorMessage: String? = null
+        var usedJump: SshConfig? = null
+
+        val direct = runCatching {
+            shareRepo.listShared(server.ssh, execTimeoutMs = REFRESH_DIRECT_TIMEOUT_MS)
+        }
+        val directList = direct.getOrNull()?.getOrNull()
+        if (directList != null) {
+            list = directList
+        } else {
+            errorMessage = describeFailure(direct.getOrNull()?.exceptionOrNull() ?: direct.exceptionOrNull())
+        }
+        if (list == null) {
+            for (jump in jumpCandidates(server, snapshot)) {
+                val jumped = runCatching {
+                    shareRepo.listShared(server.ssh, via = jump.ssh, execTimeoutMs = REFRESH_JUMP_TIMEOUT_MS)
+                }
+                val jumpedList = jumped.getOrNull()?.getOrNull()
+                if (jumpedList != null) {
+                    list = jumpedList
+                    usedJump = jump.ssh
+                    lastGoodJumpId = jump.id
+                    break
+                }
+                if (jump.id == lastGoodJumpId) lastGoodJumpId = null
+                errorMessage =
+                    describeFailure(jumped.getOrNull()?.exceptionOrNull() ?: jumped.exceptionOrNull())
+                        ?: errorMessage
+            }
+        }
+        if (list == null) {
+            return ServerTruth(server, null, emptyList(), errorMessage)
+        }
+        var mirror: List<AdminClient> = emptyList()
+        if (withMirror) {
+            val raw = if (usedJump == null) {
+                runCatching { shareRepo.adminLoad(server.ssh, execTimeoutMs = REFRESH_DIRECT_TIMEOUT_MS) }
+                    .getOrNull()?.getOrNull()
+            } else {
+                runCatching {
+                    shareRepo.adminLoad(server.ssh, via = usedJump, execTimeoutMs = REFRESH_JUMP_TIMEOUT_MS)
+                }.getOrNull()?.getOrNull()
+            }
+            mirror = raw?.let { runCatching { json.decodeFromString<List<AdminClient>>(it) }.getOrNull() }
+                ?: emptyList()
+        }
+        return ServerTruth(server, list, mirror)
+    }
+
+    private suspend fun fetchAllServers(
+        servers: List<Server>,
+        snapshot: ServersSnapshot,
+        withMirror: Boolean
+    ): List<ServerTruth> = coroutineScope {
+        servers.map { server -> async { fetchServerTruth(server, snapshot, withMirror) } }.awaitAll()
+    }
+
     /**
      * Полное обновление панели с сервера (кнопка «Обновить»): перечитывает
      * allowlist/пиров ВСЕХ серверов, доклеивает зеркало (даты/sроки/vk),
@@ -576,6 +860,14 @@ class AdminViewModel(
     fun refreshAll() {
         _state.value = _state.value.copy(error = null, loading = true)
         viewModelScope.launch {
+            refreshAllLocked()
+            refreshRegistrationStatus()
+        }
+    }
+
+    private suspend fun refreshAllLocked() {
+        refreshMutex.lock()
+        try {
             val snapshot = prefs.serversSnapshot.first()
             val servers = serversWithSsh(snapshot)
             if (servers.isEmpty()) {
@@ -583,20 +875,20 @@ class AdminViewModel(
                     error = "Обновить не удалось: нет серверов с SSH. Настройте сервер и повторите.",
                     loading = false
                 )
-                refreshRegistrationStatus()
-                return@launch
+                return
             }
+            val results = fetchAllServers(servers, snapshot, withMirror = true)
             val discovered = linkedMapOf<String, AdminClient>()
             val failedServerIds = mutableSetOf<String>()
             var anyData = false
-            for (server in servers) {
-                val listResult = shareRepo.listShared(server.ssh)
-                if (listResult.isFailure) {
+            for (truth in results) {
+                val server = truth.server
+                if (truth.failed) {
                     failedServerIds += server.id
                     continue
                 }
                 anyData = true
-                val (peers, shared) = listResult.getOrThrow()
+                val (peers, shared) = truth.list!!
                 for (p in peers) {
                     val cid = p.cid?.takeIf { it.isNotBlank() } ?: continue
                     val key = serverKey(server.id, cid)
@@ -622,7 +914,7 @@ class AdminViewModel(
                         id = c.clientId,
                         name = c.name.ifBlank { peer?.name.orEmpty() },
                         created_at = peer?.created_at.orEmpty(),
-                        expires_at = expiryString(c.expiresEpoch),
+                        expires_at = mergeExpiry(peer?.expires_at, expiryString(c.expiresEpoch)),
                         blocked = false,
                         active = true,
                         wg_pubkey = peer?.wg_pubkey,
@@ -635,17 +927,12 @@ class AdminViewModel(
                 }
                 // Зеркало только обогащает найденную серверную правду (vk/даты/блок),
                 // призраков из зеркала не возрождаем.
-                val mirror = try {
-                    shareRepo.adminLoad(server.ssh).getOrNull()
-                        ?.let { json.decodeFromString<List<AdminClient>>(it) }
-                } catch (e: Exception) {
-                    emptyList()
-                } ?: emptyList()
-                for (m in mirror) {
+                for (m in truth.mirror) {
                     val key = serverKey(server.id, m.id)
                     val cur = discovered[key] ?: continue
                     discovered[key] = cur.copy(
                         created_at = m.created_at.ifEmpty { cur.created_at },
+                        expires_at = mergeExpiry(cur.expires_at, m.expires_at),
                         blocked = m.blocked,
                         vk_link = m.vk_link
                     )
@@ -660,8 +947,7 @@ class AdminViewModel(
                     loading = false,
                     error = "Обновить не удалось: серверы не отвечают (SSH). $detail"
                 )
-                refreshRegistrationStatus()
-                return@launch
+                return
             }
 
             val remaining = discovered.toMutableMap()
@@ -685,18 +971,21 @@ class AdminViewModel(
                 if (keep) merged += c
             }
             merged += remaining.values
-            val changed = merged != _state.value.clients
+            // Дубли одного клиента (сервер+cid) схлопываем и лечим сохранённое.
+            val deduped = AdminClientMerge.dedupeClients(merged)
+            val changed = deduped != _state.value.clients
             if (changed) {
-                saveClients(merged)
+                saveClients(deduped)
             }
             val partial = failedServerIds.takeIf { it.isNotEmpty() }
                 ?.let { ids -> servers.filter { it.id in ids }.joinToString("; ") { it.name } }
             _state.value = _state.value.copy(
-                clients = merged,
+                clients = deduped,
                 loading = false,
                 error = partial?.let { "Обновлено не полностью: серверы недоступны — $it. Их клиенты не проверены." }
             )
-            refreshRegistrationStatus()
+        } finally {
+            refreshMutex.unlock()
         }
     }
 
@@ -768,8 +1057,8 @@ class AdminViewModel(
     }
 
     /** Массовое изменение срока без даунтайма: каждый клиент обрабатывается отдельно. */
-    fun extendClients(clientIds: List<String>, durationMinutes: Int, subtract: Boolean = false) {
-        clientIds.forEach { extendClient(it, durationMinutes, subtract) }
+    fun extendClients(clientIds: List<String>, durationMinutes: Int, mode: ExtendMode = ExtendMode.EXTEND) {
+        clientIds.forEach { extendClient(it, durationMinutes, mode) }
     }
 
     fun revokeClient(clientId: String) {
@@ -833,17 +1122,24 @@ class AdminViewModel(
     }
 
     /**
-     * Меняет срок подписки: продлевает от текущей даты либо срока, а при [subtract] — убавляет.
-     * Отрицательный [durationMinutes] по-прежнему означает «бессрочно» (только без [subtract]).
+     * Меняет срок подписки: [ExtendMode.EXTEND] прибавляет к текущему сроку,
+     * [ExtendMode.SET] устанавливает срок заново от текущего момента (заменяет и бессрочный),
+     * [ExtendMode.SUBTRACT] убавляет оставшийся срок.
+     * Отрицательный [durationMinutes] по-прежнему означает «бессрочно» (кроме [ExtendMode.SUBTRACT]).
      */
-    fun extendClient(clientId: String, durationMinutes: Int, subtract: Boolean = false) {
+    fun extendClient(clientId: String, durationMinutes: Int, mode: ExtendMode = ExtendMode.EXTEND) {
         val client = _state.value.clients.find { it.id == clientId } ?: return
         val now = Instant.now()
         val currentExpiry = try {
             Instant.parse(client.expires_at)
         } catch (e: Exception) { now }
+        val subtract = mode == ExtendMode.SUBTRACT
         val wasExpired = !isUnlimited(client.expires_at) && currentExpiry.isBefore(now)
-        val action = if (subtract) "Уменьшение срока" else "Продление"
+        val action = when (mode) {
+            ExtendMode.SUBTRACT -> "Уменьшение срока"
+            ExtendMode.SET -> "Установка срока"
+            ExtendMode.EXTEND -> "Продление"
+        }
 
         if (subtract) {
             if (isUnlimited(client.expires_at)) {
@@ -867,7 +1163,7 @@ class AdminViewModel(
             if (candidate.isBefore(now)) now else candidate
         } else if (durationMinutes < 0) {
             UNLIMITED_EXPIRY
-        } else if (currentExpiry.isBefore(now)) {
+        } else if (mode == ExtendMode.SET || currentExpiry.isBefore(now)) {
             now.plus(durationMinutes.toLong(), ChronoUnit.MINUTES)
         } else {
             currentExpiry.plus(durationMinutes.toLong(), ChronoUnit.MINUTES)
@@ -901,10 +1197,14 @@ class AdminViewModel(
                         )
                     }
                     .onSuccess {
-                        if (subtract) {
-                            _state.value = _state.value.copy(
+                        when (mode) {
+                            ExtendMode.SUBTRACT -> _state.value = _state.value.copy(
                                 notice = "Срок подписки уменьшён: ${updated.name.ifBlank { clientId }}."
                             )
+                            ExtendMode.SET -> _state.value = _state.value.copy(
+                                notice = "Срок подписки установлен: ${updated.name.ifBlank { clientId }}."
+                            )
+                            ExtendMode.EXTEND -> Unit
                         }
                     }
                 if (needsSweepNow) {
@@ -1049,105 +1349,113 @@ class AdminViewModel(
      */
     fun refreshRegistrationStatus() {
         viewModelScope.launch {
-            val snapshot = prefs.serversSnapshot.first()
-            val servers = serversWithSsh(snapshot)
-            if (servers.isEmpty()) {
-                fleetDownSinceEpoch = null
-                _state.value = _state.value.copy(
-                    registeredIds = emptySet(),
-                    peerHandshakes = emptyMap(),
-                    peerSessionStarts = emptyMap(),
-                    peerEndpoints = emptyMap(),
-                    fleetOutage = false,
-                    fleetOutageSeconds = 0,
-                    knownClientCount = 0,
-                    onlineClientCount = 0
-                )
-                return@launch
+            if (!refreshMutex.tryLock()) return@launch
+            try {
+                refreshRegistrationStatusLocked()
+            } finally {
+                refreshMutex.unlock()
             }
-            val ids = mutableSetOf<String>()
-            val handshakes = mutableMapOf<String, Long>()
-            val serverStarts = mutableMapOf<String, Long>()
-            val createdByCid = mutableMapOf<String, Long>()
-            val endpoints = mutableMapOf<String, String>()
-            var failures = 0
-            var firstError: String? = null
-            for (server in servers) {
-                shareRepo.listShared(server.ssh)
-                    .onSuccess { (peers, shared) ->
-                        peers.forEach { p ->
-                            val cid = p.cid?.takeIf { c -> c.isNotBlank() } ?: return@forEach
-                            ids.add(cid)
-                            p.lastHandshakeEpoch?.let { handshakes[cid] = it }
-                            p.sessionStartEpoch?.let { serverStarts[cid] = it }
-                            p.createdEpoch?.let { createdByCid[cid] = it }
-                            p.endpoint?.let { endpoints[cid] = it }
-                        }
-                        shared.forEach { ids.add(it.clientId) }
-                    }
-                    .onFailure {
-                        failures++
-                        if (firstError == null) {
-                            firstError = (it as? ServerCommandException)?.message?.takeIf { m -> m.isNotBlank() }
-                                ?: it.message
-                        }
-                    }
-            }
-            val usable = failures < servers.size
-            if (!usable) {
-                fleetDownSinceEpoch = null
-                _state.value = _state.value.copy(
-                    registeredIds = emptySet(),
-                    peerHandshakes = emptyMap(),
-                    peerSessionStarts = emptyMap(),
-                    peerEndpoints = emptyMap(),
-                    fleetOutage = false,
-                    fleetOutageSeconds = 0,
-                    knownClientCount = 0,
-                    onlineClientCount = 0,
-                    error = "Не удалось проверить регистрацию: серверы не отвечают (SSH: ${firstError ?: "ошибка"}). Проверьте настройки серверов и нажмите «Обновить»."
-                )
-                return@launch
-            }
-            val nowEpoch = Instant.now().epochSecond
-            val onlineCids = handshakes.filterValues { nowEpoch - it < ONLINE_WINDOW_SECONDS }.keys
-            val fleet = FleetOutage.check(
-                knownClients = ids.size,
-                onlineClients = onlineCids.size,
-                nowSec = nowEpoch,
-                downSinceEpoch = fleetDownSinceEpoch
-            )
-            fleetDownSinceEpoch = fleet.downSinceEpoch
-            val sessions = _state.value.peerSessionStarts.toMutableMap()
-            sessions.keys.retainAll(onlineCids)
-            for (cid in onlineCids) {
-                val hs = handshakes.getValue(cid)
-                sessions[cid] = serverStarts[cid] ?: (sessions[cid] ?: hs)
-            }
-            var datesFilled = false
-            val fixedClients = _state.value.clients.map { c ->
-                val cr = createdByCid[c.id]
-                if (cr != null && c.created_at.isBlank()) {
-                    datesFilled = true
-                    c.copy(created_at = createdString(cr))
-                } else c
-            }
+        }
+    }
+
+    private suspend fun refreshRegistrationStatusLocked() {
+        val snapshot = prefs.serversSnapshot.first()
+        val servers = serversWithSsh(snapshot)
+        if (servers.isEmpty()) {
+            fleetDownSinceEpoch = null
             _state.value = _state.value.copy(
-                registeredIds = ids,
-                peerHandshakes = handshakes,
-                peerSessionStarts = sessions,
-                peerEndpoints = endpoints,
-                fleetOutage = fleet.outage,
-                fleetOutageSeconds = fleet.outSinceSec,
-                knownClientCount = ids.size,
-                onlineClientCount = onlineCids.size,
-                clients = if (datesFilled) fixedClients else _state.value.clients
+                registeredIds = emptySet(),
+                peerHandshakes = emptyMap(),
+                peerSessionStarts = emptyMap(),
+                peerEndpoints = emptyMap(),
+                fleetOutage = false,
+                fleetOutageSeconds = 0,
+                knownClientCount = 0,
+                onlineClientCount = 0
             )
-            if (datesFilled) {
-                adminPrefs.edit()
-                    .putString("admin_clients", json.encodeToString(fixedClients))
-                    .apply()
+            return
+        }
+        val results = fetchAllServers(servers, snapshot, withMirror = false)
+        val ids = mutableSetOf<String>()
+        val handshakes = mutableMapOf<String, Long>()
+        val serverStarts = mutableMapOf<String, Long>()
+        val createdByCid = mutableMapOf<String, Long>()
+        val endpoints = mutableMapOf<String, String>()
+        var failures = 0
+        var firstError: String? = null
+        for (truth in results) {
+            if (truth.failed) {
+                failures++
+                if (firstError == null) {
+                    firstError = truth.errorMessage
+                }
+                continue
             }
+            val (peers, shared) = truth.list!!
+            peers.forEach { p ->
+                val cid = p.cid?.takeIf { c -> c.isNotBlank() } ?: return@forEach
+                ids.add(cid)
+                p.lastHandshakeEpoch?.let { handshakes[cid] = it }
+                p.sessionStartEpoch?.let { serverStarts[cid] = it }
+                p.createdEpoch?.let { createdByCid[cid] = it }
+                p.endpoint?.let { endpoints[cid] = it }
+            }
+            shared.forEach { ids.add(it.clientId) }
+        }
+        val usable = failures < servers.size
+        if (!usable) {
+            fleetDownSinceEpoch = null
+            _state.value = _state.value.copy(
+                registeredIds = emptySet(),
+                peerHandshakes = emptyMap(),
+                peerSessionStarts = emptyMap(),
+                peerEndpoints = emptyMap(),
+                fleetOutage = false,
+                fleetOutageSeconds = 0,
+                knownClientCount = 0,
+                onlineClientCount = 0,
+                error = "Не удалось проверить регистрацию: серверы не отвечают (SSH: ${firstError ?: "ошибка"}). Проверьте настройки серверов и нажмите «Обновить»."
+            )
+            return
+        }
+        val nowEpoch = Instant.now().epochSecond
+        val onlineCids = handshakes.filterValues { nowEpoch - it < ONLINE_WINDOW_SECONDS }.keys
+        val fleet = FleetOutage.check(
+            knownClients = ids.size,
+            onlineClients = onlineCids.size,
+            nowSec = nowEpoch,
+            downSinceEpoch = fleetDownSinceEpoch
+        )
+        fleetDownSinceEpoch = fleet.downSinceEpoch
+        val sessions = _state.value.peerSessionStarts.toMutableMap()
+        sessions.keys.retainAll(onlineCids)
+        for (cid in onlineCids) {
+            val hs = handshakes.getValue(cid)
+            sessions[cid] = serverStarts[cid] ?: (sessions[cid] ?: hs)
+        }
+        var datesFilled = false
+        val fixedClients = _state.value.clients.map { c ->
+            val cr = createdByCid[c.id]
+            if (cr != null && c.created_at.isBlank()) {
+                datesFilled = true
+                c.copy(created_at = createdString(cr))
+            } else c
+        }
+        _state.value = _state.value.copy(
+            registeredIds = ids,
+            peerHandshakes = handshakes,
+            peerSessionStarts = sessions,
+            peerEndpoints = endpoints,
+            fleetOutage = fleet.outage,
+            fleetOutageSeconds = fleet.outSinceSec,
+            knownClientCount = ids.size,
+            onlineClientCount = onlineCids.size,
+            clients = if (datesFilled) fixedClients else _state.value.clients
+        )
+        if (datesFilled) {
+            adminPrefs.edit()
+                .putString("admin_clients", json.encodeToString(fixedClients))
+                .apply()
         }
     }
 

@@ -11,7 +11,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,10 +27,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
@@ -38,16 +44,21 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.freeturn.app.R
 import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.domain.support.AdminUnreadTracker
+import com.freeturn.app.domain.support.SupportUnreadTracker
 import com.freeturn.app.ui.screens.captcha.CaptchaWebViewDialog
+import com.freeturn.app.ui.screens.vkauth.VkLoginActivity
 import com.freeturn.app.ui.screens.share.ImportSheet
 import com.freeturn.app.ui.theme.LocalReducedMotion
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
 import com.freeturn.app.viewmodel.server.ServerViewModel
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
+import com.freeturn.app.viewmodel.support.SupportChatViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
 
 private val EmphasizedEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 internal const val NAV_SLIDE_MS = 300
@@ -58,7 +69,8 @@ private const val NAV_FADE_OUT_MS = 120
 fun AppNavigation(
     settingsViewModel: SettingsViewModel = koinViewModel(),
     proxyViewModel: ProxyViewModel = koinViewModel(),
-    serverViewModel: ServerViewModel = koinViewModel()
+    serverViewModel: ServerViewModel = koinViewModel(),
+    supportChatViewModel: SupportChatViewModel = koinViewModel()
 ) {
     val isInitialized by settingsViewModel.isInitialized.collectAsStateWithLifecycle()
 
@@ -66,8 +78,15 @@ fun AppNavigation(
     if (!isInitialized) return
 
     val status by proxyViewModel.status.collectAsStateWithLifecycle()
+    val vkLoginNeeded by proxyViewModel.vkLoginNeeded.collectAsStateWithLifecycle()
     val nerdMode by settingsViewModel.nerdMode.collectAsStateWithLifecycle()
     val clientConfig by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
+    // Непрочитанные ответы поддержки: кружок на шестерёнке.
+    val supportTracker: SupportUnreadTracker = koinInject()
+    val adminTracker: AdminUnreadTracker = koinInject()
+    val supportUnread by supportTracker.hasUnread.collectAsStateWithLifecycle()
+    val adminUnread by adminTracker.hasUnread.collectAsStateWithLifecycle()
+    val anyUnread = supportUnread || adminUnread
     val logsTabVisible = nerdMode && clientConfig.logsEnabled
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -116,12 +135,23 @@ fun AppNavigation(
                     },
                     icon = {
                         Crossfade(targetState = selected, label = "nav_icon") { isSelected ->
-                            Icon(
-                                painter = painterResource(
-                                    if (isSelected) item.selectedIconRes else item.unselectedIconRes
-                                ),
-                                contentDescription = stringResource(item.labelResId)
-                            )
+                            Box {
+                                Icon(
+                                    painter = painterResource(
+                                        if (isSelected) item.selectedIconRes else item.unselectedIconRes
+                                    ),
+                                    contentDescription = stringResource(item.labelResId)
+                                )
+                                if (item.graphRoute == SettingsGraph && anyUnread && !isSelected) {
+                                    // Кружок непрочитанного в правом верхнем углу шестерёнки.
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(10.dp)
+                                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                                    )
+                                }
+                            }
                         }
                     },
                     label = null
@@ -133,7 +163,8 @@ fun AppNavigation(
             navController = navController,
             settingsViewModel = settingsViewModel,
             proxyViewModel = proxyViewModel,
-            serverViewModel = serverViewModel
+            serverViewModel = serverViewModel,
+            supportChatViewModel = supportChatViewModel
         )
     }
 
@@ -152,6 +183,16 @@ fun AppNavigation(
             )
         }
     }
+
+    // Вход в ВК отдельным окном поверх всего: подключение без токена невозможно
+    // (анонимный режим ВК закрыт). Полученный токен сам продолжает подключение.
+    // Диалог не годится: в Compose-диалоге WebView на части устройств перестаёт
+    // рисовать страницу (серый экран), отдельное окно рендерит надёжно.
+    LaunchedEffect(vkLoginNeeded) {
+        if (vkLoginNeeded) {
+            context.startActivity(android.content.Intent(context, VkLoginActivity::class.java))
+        }
+    }
 }
 
 @Composable
@@ -159,7 +200,8 @@ private fun AppNavHost(
     navController: NavHostController,
     settingsViewModel: SettingsViewModel,
     proxyViewModel: ProxyViewModel,
-    serverViewModel: ServerViewModel
+    serverViewModel: ServerViewModel,
+    supportChatViewModel: SupportChatViewModel
 ) {
     // Системная настройка reduced motion отключает shared-axis переходы.
     val reducedMotion = LocalReducedMotion.current
@@ -201,14 +243,15 @@ private fun AppNavHost(
         }
     ) {
         homeGraph(navController, settingsViewModel, proxyViewModel)
-        logsGraph(proxyViewModel)
+        payGraph(navController)
+        logsGraph(navController, proxyViewModel, supportChatViewModel)
         addGraph(navController, settingsViewModel)
-        settingsGraph(navController, settingsViewModel, proxyViewModel, serverViewModel)
+        settingsGraph(navController, settingsViewModel, proxyViewModel, serverViewModel, supportChatViewModel)
     }
 }
 
 private val tabOrder = listOf(
-    HomeGraph::class, LogsGraph::class, SettingsGraph::class, AddGraph::class
+    HomeGraph::class, LogsGraph::class, PayGraph::class, SettingsGraph::class, AddGraph::class
 )
 
 private fun NavDestination.tabRank(): Int? =
@@ -235,6 +278,7 @@ private val logsNavItem =
 
 private val navItems = listOf(
     NavItem(HomeGraph, Home, R.string.nav_home, R.drawable.home_24px, R.drawable.home_outlined_24px),
+    NavItem(PayGraph, Pay, R.string.nav_pay, R.drawable.paid_24px, R.drawable.paid_24px),
     NavItem(SettingsGraph, Settings, R.string.nav_settings, R.drawable.settings_24px, R.drawable.settings_outlined_24px),
     NavItem(AddGraph, AddServer, R.string.nav_add, R.drawable.add_24px, R.drawable.add_24px)
 )

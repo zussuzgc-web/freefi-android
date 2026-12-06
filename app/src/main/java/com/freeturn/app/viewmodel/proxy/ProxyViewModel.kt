@@ -21,10 +21,30 @@ class ProxyViewModel(
 
     val status: StateFlow<ProxyStatus> = ProxyStore.status
     val logs: StateFlow<List<LogEntry>> = ProxyStore.logs
+    /** Тихие переподключения ядра (фаза не меняется) - для реакций UI. */
+    val reconnectSeq: StateFlow<Long> = ProxyStore.reconnectSeq
+    /** Подключению нужен вход в ВК - диалог входа открывается поверх любого экрана. */
+    val vkLoginNeeded: StateFlow<Boolean> = ProxyStore.vkLoginNeeded
 
+    /**
+     * Старт: проверку токена и входы ведёт сервис (ensureVkToken) - там же
+     * тихий refresh и браузер с автонажатием «Продолжить как <Имя>».
+     */
     fun start() = launcher.start()
 
     fun stop() = launcher.stop()
+
+    /** Токен получен: сохраняем (с vk_id из redirect'а), гасим автонажатие и продолжаем подключение. */
+    fun onVkLogin(token: String, userId: String?) {
+        viewModelScope.launch {
+            prefs.saveVkAuth(token, userId)
+            ProxyStore.setVkLoginNeeded(false)
+            ProxyStore.setVkAutoClick(false)
+            launcher.start()
+        }
+    }
+
+    fun dismissVkLogin() = ProxyStore.setVkLoginNeeded(false)
 
     /** Окно видно - только на это время ядро опрашивают на метрики. */
     fun setMetricsVisible(visible: Boolean) = engine.setMetricsEnabled(visible)

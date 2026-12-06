@@ -19,6 +19,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Тихий refresh токена ВК: невидимый 1x1-оверлей оживляет SPA VK ID. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission
         android:name="android.permission.REQUEST_INSTALL_PACKAGES"
         tools:ignore="RequestInstallPackagesInsights,RequestInstallPackagesPolicy" />
@@ -66,6 +68,13 @@
                 <!-- Новая схема freefi + legacy freeturn, чтобы старые ссылки не ломались. -->
                 <data android:scheme="freefi" />
                 <data android:scheme="freeturn" />
+            </intent-filter>
+            <!-- OAuth ВК (клиент 6287487) возвращает токен на эту схему приложения. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vk6287487" />
             </intent-filter>
             <!-- Долгое нажатие плитки Quick Settings открывает приложение. -->
             <intent-filter>
@@ -124,6 +133,13 @@
                 android:resource="@xml/proxy_widget_info" />
         </receiver>
 
+        <!-- Вход в ВК отдельным окном: в Compose-диалоге WebView на части
+             устройств перестаёт рисовать страницу. -->
+        <activity
+            android:name="com.freeturn.app.ui.screens.vkauth.VkLoginActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Freefy" />
+
         <service
             android:name=".service.ProxyTileService"
             android:exported="true"
@@ -133,6 +149,21 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+        </service>
+
+        <!-- Автонажатие «Продолжить как <Имя>» в браузере при обновлении токена
+             ВК. Активно только пока приложение ждёт токен (vkAutoClick). -->
+        <service
+            android:name=".service.VkAutoClickService"
+            android:exported="true"
+            android:label="@string/vk_autoclick_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/vk_auto_click_service" />
         </service>
 
     </application>

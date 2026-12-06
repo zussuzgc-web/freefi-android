@@ -8,12 +8,14 @@ import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.KcpProfile
 import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.config.ProxyMode
+import com.freeturn.app.data.config.RtcMethod
 import com.freeturn.app.data.server.Server
 import com.freeturn.app.data.server.ServerOpts
 import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.data.config.TunnelTransport
 import com.freeturn.app.data.share.FreeturnLink
 import com.freeturn.app.domain.share.LinkImportBus
+import com.freeturn.app.domain.vkauth.VkCallCreator
 import com.freeturn.app.data.HapticUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,23 +31,31 @@ data class ImportUiState(
     val link: FreeturnLink? = null,
     val serverName: String = "",
     val vkLink: String = "",
-    val duplicateAddress: Boolean = false,
-    /** Тот же адрес и есть сервер с SSH: это ссылка от нас же. Дубль не заводим. */
-    val duplicateOwner: Boolean = false,
-    val duplicateConf: Boolean = false,
     val parseError: Boolean = false,
     val saving: Boolean = false,
     val saveError: Boolean = false,
-    val saved: Boolean = false
+    val saved: Boolean = false,
+    val vkCreating: Boolean = false,
+    val vkCreateError: Boolean = false,
+    val vkNeedsAuth: Boolean = false
 ) {
     val canConfirm: Boolean
-        get() = link != null && !saving && !saved && vkLink.isNotBlank()
+        get() {
+            val l = link ?: return false
+            if (saving || saved) return false
+            return when {
+                l.rtcMethod == RtcMethod.FAST -> true
+                RtcMethod.isRtc(l.rtcMethod) -> l.rtcRoom.isNotBlank() && l.rtcKey.length == 64
+                else -> vkLink.isNotBlank()
+            }
+        }
 }
 
 class ImportViewModel(
     private val prefs: AppPreferences,
     bus: LinkImportBus,
-    context: Context
+    context: Context,
+    private val vkCallCreator: VkCallCreator
 ) : ViewModel() {
 
     private val appContext = context.applicationContext
@@ -66,23 +76,10 @@ class ImportViewModel(
         if (_uiState.value.saving) return
         FreeturnLink.parse(raw).fold(
             onSuccess = { link ->
-                val servers = prefs.serversSnapshot.first().list
-                val normalizedConf = link.wgConf.trim()
-                val ownerMatch = servers.any {
-                    it.client.serverAddress.equals(link.peer, ignoreCase = true) &&
-                        it.ssh.ip.isNotBlank()
-                }
                 _uiState.value = ImportUiState(
                     link = link,
                     serverName = link.name.ifBlank { link.peer.substringBefore(':') },
-                    vkLink = link.vkLink.trim(),
-                    duplicateAddress = servers.any {
-                        it.client.serverAddress.equals(link.peer, ignoreCase = true)
-                    },
-                    duplicateOwner = ownerMatch,
-                    duplicateConf = normalizedConf.isNotEmpty() && servers.any {
-                        it.client.wireGuardConfig.trim() == normalizedConf
-                    }
+                    vkLink = link.vkLink.trim()
                 )
             },
             onFailure = {
@@ -94,53 +91,44 @@ class ImportViewModel(
 
     fun setServerName(name: String) = _uiState.update { it.copy(serverName = name) }
 
-    fun setVkLink(value: String) = _uiState.update { it.copy(vkLink = value) }
+    fun setVkLink(value: String) =
+        _uiState.update { it.copy(vkLink = value, vkCreateError = false, vkNeedsAuth = false) }
+
+    fun createVkCall() {
+        val st = _uiState.value
+        if (st.vkCreating) return
+        _uiState.update { it.copy(vkCreating = true, vkCreateError = false, vkNeedsAuth = false) }
+        viewModelScope.launch {
+            val auth = prefs.vkAuth()
+            if (auth == null) {
+                _uiState.update { it.copy(vkCreating = false, vkNeedsAuth = true) }
+                return@launch
+            }
+            vkCallCreator.create(auth.token).fold(
+                onSuccess = { link ->
+                    HapticUtil.perform(appContext, HapticUtil.Pattern.SUCCESS)
+                    _uiState.update { it.copy(vkCreating = false, vkLink = link) }
+                },
+                onFailure = {
+                    HapticUtil.perform(appContext, HapticUtil.Pattern.ERROR)
+                    _uiState.update { it.copy(vkCreating = false, vkCreateError = true) }
+                }
+            )
+        }
+    }
 
     fun confirm(fallbackName: String) {
         val st = _uiState.value
         val link = st.link ?: return
-        // Ссылка от нас же (SSH-сервер с тем же адресом): дубль записи и вторая
-        // WG-личность не нужны - просто обновляем снимок и активируем сервер.
-        if (st.duplicateOwner && !st.canConfirm) {
-            _uiState.update { it.copy(saving = true, saveError = false) }
-            viewModelScope.launch {
-                try {
-                    updateOwnServer(link, st)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    HapticUtil.perform(appContext, HapticUtil.Pattern.ERROR)
-                    _uiState.update { it.copy(saving = false, saveError = true) }
-                    return@launch
-                }
-                HapticUtil.perform(appContext, HapticUtil.Pattern.SUCCESS)
-                _uiState.update { it.copy(saving = false, saved = true) }
-            }
-            return
-        }
+        // Двойной тап / повтор после успеха не должен записывать второй сервер.
+        if (st.saving || st.saved) return
+        // Каждый импорт заводит новую запись сервера - одинаковые IP допустимы
+        // (несколько серверов/аккаунтов за одним адресом). Дубли не блокируются.
         if (!st.canConfirm) return
         _uiState.update { it.copy(saving = true, saveError = false) }
         viewModelScope.launch {
             try {
-                val snap = prefs.serversSnapshot.first()
-                val cid = link.clientId.trim()
-                // Тот же адрес + тот же clientId = переимпорт той же учётки: обновляем
-                // запись на месте. Тот же IP, но другой clientId = второй сервер: заводим
-                // новую запись. Ссылки без clientId (legacy) идентифицируем по адресу.
-                val existing = snap.list.firstOrNull { cand ->
-                    if (!cand.client.serverAddress.equals(link.peer, ignoreCase = true)) {
-                        false
-                    } else if (cid.isNotEmpty()) {
-                        cand.client.clientId == cid
-                    } else {
-                        true
-                    }
-                }
-                if (existing != null) {
-                    updateExistingServer(link, st, fallbackName, existing)
-                } else {
-                    prefs.addServer(buildServer(link, st, fallbackName), activate = true)
-                }
+                prefs.addServer(buildServer(link, st, fallbackName), activate = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -151,42 +139,6 @@ class ImportViewModel(
             HapticUtil.perform(appContext, HapticUtil.Pattern.SUCCESS)
             _uiState.update { it.copy(saving = false, saved = true) }
         }
-    }
-
-    /** Своя ссылка (SSH): обновляем только снимок подписки и ссылку на звонок. */
-    private suspend fun updateOwnServer(link: FreeturnLink, st: ImportUiState) {
-        val snap = prefs.serversSnapshot.first()
-        val existing = snap.list.firstOrNull {
-            it.client.serverAddress.equals(link.peer, ignoreCase = true) && it.ssh.ip.isNotBlank()
-        } ?: return
-        prefs.updateServer(existing.id) {
-            it.copy(
-                client = it.client.copy(
-                    subscriptionExpiresEpoch = link.expires,
-                    vkLink = st.vkLink.trim().ifBlank { it.client.vkLink }
-                )
-            )
-        }
-        prefs.setActiveServerId(existing.id)
-    }
-
-    /** Тот же адрес и тот же clientId: перезапись записи свежими данными, а не дубль. */
-    private suspend fun updateExistingServer(
-        link: FreeturnLink,
-        st: ImportUiState,
-        fallbackName: String,
-        existing: Server
-    ) {
-        val fresh = buildServer(link, st, fallbackName)
-        prefs.updateServer(existing.id) {
-            fresh.copy(
-                id = it.id,
-                ssh = it.ssh,
-                name = st.serverName.trim().ifBlank { it.name },
-                isImported = it.isImported
-            )
-        }
-        prefs.setActiveServerId(existing.id)
     }
 
     fun dismiss() {
@@ -212,7 +164,12 @@ class ImportViewModel(
                 wireGuardConfig = wgConf,
                 subscriptionExpiresEpoch = link.expires,
                 statusPort = link.statusPort,
-                clientId = link.clientId.trim()
+                clientId = link.clientId.trim(),
+                rtcMethod = link.rtcMethod,
+                rtcTransport = link.rtcTransport.ifBlank { "vp8channel" },
+                rtcRoom = link.rtcRoom,
+                rtcKey = link.rtcKey,
+                rtcToken = link.rtcToken
             ),
             opts = ServerOpts(
                 obfProfile = link.obfProfile.ifBlank { ObfProfile.NONE },

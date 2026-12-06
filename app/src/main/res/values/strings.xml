@@ -6,10 +6,12 @@
 
     <!-- HomeScreen -->
     <string name="nav_home">Главная</string>
+    <string name="nav_pay">Оплата</string>
     <string name="turn_proxy_title">FreeFi</string>
     <string name="proxy_active">Прокси активен</string>
     <string name="tunnel_active">Туннель активен</string>
     <string name="proxy_connecting">Подключение…</string>
+    <string name="proxy_quota_stuck">VK ограничил число соединений — подождите 10–15 минут, подключение повторится само</string>
     <string name="proxy_press_to_start">Нажмите для запуска</string>
     <string name="home_empty_title">Нет серверов</string>
     <string name="home_empty_desc">Добавьте сервер, чтобы запустить прокси</string>
@@ -112,6 +114,8 @@
     <string name="add_restore_desc">Загрузить резервную копию</string>
     <string name="add_from_qr_title">QR-код</string>
     <string name="add_from_qr_desc">Отсканировать код с экрана</string>
+    <string name="add_mylinks_title">Мои ссылки</string>
+    <string name="add_mylinks_desc">Восстановить закреплённые за ВК ссылки</string>
     <string name="add_soon_badge">Скоро</string>
     <string name="add_default_server_name">Новый сервер</string>
 
@@ -177,6 +181,11 @@
     <string name="setup_task_state_failed">Ошибка</string>
     <string name="setup_task_state_pending">В ожидании</string>
     <string name="proxy_captcha_required">Требуется прохождение капчи</string>
+    <string name="fix_link_action">Вставить ссылку</string>
+    <string name="notice_dismiss">Скрыть</string>
+    <string name="notif_channel_notice">Объявления</string>
+    <string name="notice_notification_title">Объявление от FreeFi</string>
+    <string name="about_tg_bot_hint">(тут вы можете связаться с нами)</string>
     <string name="tcp">TCP</string>
     <string name="udp">UDP</string>
     <string name="ssh_connecting">SSH: сопряжение…</string>
@@ -200,10 +209,16 @@
     <string name="server_address_label">Адрес turn-proxy сервера</string>
     <string name="server_address_placeholder">1.2.3.4:56000</string>
     <string name="server_address_support">IP и порт turn-proxy на вашем VPS</string>
+    <string name="call_link_missing">Вставьте ссылку на звонок — без неё подключение не заработает</string>
+
     <string name="call_link_label">Ссылка на звонок</string>
     <string name="call_link_placeholder">https://site.ru/call/…</string>
     <string name="call_link_support">Звонки -> Создать -> Скопировать ссылку (не нажимайте \"Завершить\")</string>
     <string name="call_link_edit">Изменить ссылку на звонок</string>
+    <string name="vk_call_create_button">Создать ссылку на звонок</string>
+    <string name="vk_call_need_auth">Сначала войдите в ВК</string>
+    <string name="vk_call_create_error">Не удалось создать звонок в ВК — вставьте ссылку на звонок вручную</string>
+    <string name="vk_call_open">Открыть ВК-звонки</string>
     <string name="call_link_empty_error">Введите ссылку на звонок</string>
     <string name="paste">Вставить</string>
     <string name="local_listen_address">Локальный адрес прослушивания</string>
@@ -228,6 +243,19 @@
     <string name="obf_rtpopus2">rtpopus2</string>
     <string name="obf_rtpopus3">rtpopus3</string>
     <string name="provider_vk">VK Calls</string>
+    <string name="rtc_method_title">Метод обхода</string>
+    <string name="rtc_method_vk">VK звонки</string>
+    <string name="rtc_method_fast">Быстрый RTC</string>
+    <string name="rtc_fast_hint">Комната и ключ создаются сервером при подключении. Ничего вводить не нужно.</string>
+    <string name="rtc_method_telemost">Yandex Telemost</string>
+    <string name="rtc_telemost_hint">Вставьте ссылку на комнату Telemost (https://telemost.yandex.ru/j/...) или только её ID. Ключ шифрования должен совпадать с ключом сервера.</string>
+    <string name="rtc_method_wbstream">VBStreams</string>
+    <string name="rtc_room_label">Комната или ссылка</string>
+    <string name="rtc_room_support">Создана администратором в сервисе видеозвонков</string>
+    <string name="rtc_key_label">Ключ шифрования</string>
+    <string name="rtc_key_support">64 hex-символа из ссылки доступа</string>
+    <string name="rtc_token_label">Токен (необязательно)</string>
+    <string name="rtc_missing">Укажите комнату и ключ доступа</string>
     <string name="obf_key_empty_hint">Пусто - ключ сгенерируется при применении</string>
     <string name="obf_key_invalid_hint">Неверный формат - нужны 64 hex-символа</string>
     <string name="server_sync_section">Синхронные настройки сервера</string>
@@ -341,6 +369,59 @@
     <string name="privacy_mode_title">Приватный режим</string>
     <string name="privacy_mode_desc">Скрывает IP и порты</string>
     <string name="seasonal_decor_title">Сезонный декор</string>
+
+    <string name="wallpaper_title">Фон главного экрана</string>
+    <string name="wallpaper_hint">Фон применяется к главному экрану: слоты для выключенного и включённого VPN. Включите случайный режим, чтобы при каждом включении и выключении VPN бралось новое фото или GIF из выбранной папки.</string>
+    <string name="wallpaper_scrim">Затемнение фона (тёмная вуаль)</string>
+    <string name="wallpaper_light">Светлая вуаль (для тёмных фонов)</string>
+    <string name="wallpaper_blur">Размытие фона</string>
+    <string name="wallpaper_pick">Выбрать</string>
+    <string name="wallpaper_slot_pick">Выбрать фото/GIF</string>
+<string name="wallpaper_slot_off">Выключенный VPN</string>
+<string name="wallpaper_slot_on">Включённый VPN</string>
+
+    <string name="wallpaper_random">Случайный фон из папки</string>
+<string name="wallpaper_random_desc">Новое фото или GIF при каждом переключении VPN</string>
+<string name="wallpaper_folder_pick">Выбрать папку</string>
+
+    <string name="wallpaper_fit_title">Отображение фона</string>
+<string name="wallpaper_fit_stretch">Растягивается</string>
+<string name="wallpaper_fit_crop">Обрезается</string>
+<string name="wallpaper_fit_contain">В полном размере</string>
+
+    <string name="wallpaper_video_sound">Звук видео</string>
+
+    <string name="wallpaper_clear_all">Убрать все</string>
+    <string name="wallpaper_set">Задан</string>
+    <string name="wallpaper_slot_empty">Пусто</string>
+    <string name="wallpaper_slot_off_day">Выключенный VPN · день</string>
+    <string name="wallpaper_slot_off_night">Выключенный VPN · ночь</string>
+    <string name="wallpaper_slot_on_day">Включённый VPN · день</string>
+    <string name="wallpaper_slot_on_night">Включённый VPN · ночь</string>
+    <string name="wallpaper_off">Стандартный тёмный фон</string>
+
+    <string name="stats_title">Статистика</string>
+    <string name="stats_total">Трафик через VPN</string>
+    <string name="stats_rx">Получено</string>
+    <string name="stats_tx">Отправлено</string>
+    <string name="stats_uptime">Время работы VPN:</string>
+    <string name="stats_loading">Данных пока нет</string>
+    <string name="stats_chart_hint_hour">Трафик по часам (за сегодня)</string>
+    <string name="stats_chart_hint_day">Трафик по дням</string>
+    <string name="stats_clear">Очистить статистику</string>
+    <string name="stats_clear_title">Очистить статистику?</string>
+    <string name="stats_clear_hint">Все сохранённые на устройстве данные (трафик и время работы) будут удалены. Действие необратимо.</string>
+    <string name="stats_clear_ok">Очистить</string>
+    <string name="stats_home">Статистика</string>
+    <string name="stats_home_desc">Через VPN и время работы</string>
+    <string name="stats_export">Экспорт CSV</string>
+    <string name="remind3_title">Подписка заканчивается</string>
+    <string name="remind3_body">До конца подписки осталось %1$s. Продлите, чтобы не потерять доступ.</string>
+    <string name="remind1_title">Подписка почти завершена</string>
+    <string name="remind1_body">Остался последний день — продлите сейчас, доступ отключится автоматически.</string>
+    <string name="remind_channel">Окончание подписки</string>
+    <string name="remind_channel_desc">Напоминания за 3 и за 1 день до окончания подписки</string>
+    <string name="stats_left">Осталось</string>
     <string name="seasonal_decor_desc">Листва и свечение вокруг кнопки подключения</string>
 
     <!-- Notifications -->
@@ -350,6 +431,9 @@
     <string name="notif_channel_captcha">Капча</string>
     <string name="notif_captcha_title">Требуется прохождение капчи</string>
     <string name="notif_captcha_text">Откройте приложение для проверки</string>
+    <string name="notif_channel_vk_auth">Вход в ВК</string>
+    <string name="notif_vk_auth_title">Войдите в ВК</string>
+    <string name="notif_vk_auth_text">Связь с ВК потеряна — VPN приостановлен. Войдите, чтобы продолжить.</string>
     <string name="notif_proxy_connect_error">Ошибка подключения</string>
     <string name="notif_proxy_wireguard_error">Ошибка WireGuard</string>
     <string name="notif_proxy_vpn_permission">Нужно разрешение VPN - откройте приложение</string>
@@ -361,6 +445,27 @@
     <string name="captcha_close">Закрыть</string>
     <string name="captcha_browser_hint">Капча открыта во внешнем браузере. После прохождения вернитесь в приложение.</string>
     <string name="captcha_open_browser">Открыть в браузере</string>
+
+    <!-- VkLoginDialog -->
+    <string name="vk_login_title">Вход в ВК</string>
+    <string name="vk_login_subtitle">Нужен доступ к ВК-звонкам для подключения</string>
+    <string name="vk_login_open_browser">Открыть в браузере</string>
+    <string name="vk_web_error">Не удалось загрузить страницу ВК</string>
+    <string name="vk_web_retry">Повторить</string>
+    <string name="vk_auth_ok">ВК: вход выполнен</string>
+    <string name="vk_auth_required">Для подключения войдите в ВК</string>
+    <string name="vk_silent_test">Тихо обновить токен ВК</string>
+    <string name="vk_silent_running">Проверяем тихий вход…</string>
+    <string name="vk_silent_ok">Готово: кнопка нажалась сама, токен обновлён</string>
+    <string name="vk_silent_fail">Не вышло: кнопки нет или сессии в куках нет</string>
+    <string name="vk_silent_need_overlay">Нужно разрешение «Поверх других окон» - открываю настройки</string>
+    <string name="vk_login_again">Войти в ВК заново</string>
+    <string name="vk_autoclick_label">FreeTurn: автонажатие входа ВК</string>
+    <string name="vk_autoclick_desc">Нажимает «Продолжить как &lt;Имя&gt;» на странице входа ВК, когда VPN нужен свежий токен. Работает только пока приложение FreeTurn ждёт токен; в остальное время ничего не нажимает.</string>
+    <string name="vk_autoclick_on">Автонажатие кнопки входа: включено</string>
+    <string name="vk_autoclick_off">Автонажатие кнопки входа: выключено</string>
+    <string name="vk_autoclick_enable">Включить в настройках</string>
+    <string name="vk_autoclick_test">Тест автонажатия в браузере</string>
 
     <!-- Telegram -->
     <string name="tg_channel">Telegram-канал</string>
@@ -437,6 +542,8 @@
     <string name="nav_logs">Логи</string>
     <string name="logs_actions">Действия с логами</string>
     <string name="logs_share_file">Отправить файл</string>
+    <string name="logs_send_support">Отправить в поддержку</string>
+    <string name="logs_support_caption">Лог приложения</string>
     <string name="logs_share_empty">Файл лога пуст</string>
 
     <!-- Настройки (новый раздел) -->
@@ -444,6 +551,15 @@
     <string name="settings_title">Настройки</string>
     <string name="settings_servers">Серверы</string>
     <string name="settings_servers_desc">Управление добавленными серверами и их настройками</string>
+    <string name="settings_mylinks">Мои ссылки</string>
+    <string name="settings_mylinks_desc">Ссылки, закреплённые за вашим ВК-аккаунтом</string>
+    <string name="mylinks_title">Мои ссылки</string>
+    <string name="mylinks_refresh">Обновить</string>
+    <string name="mylinks_empty_title">Ссылки появятся после следующего входа в ВК</string>
+    <string name="mylinks_empty_text">Мы закрепляем ссылки за вашим ВК-аккаунтом при подключении. Если нужно закрепить сейчас - войдите в ВК заново.</string>
+    <string name="mylinks_login">Войти в ВК</string>
+    <string name="mylinks_error">Не удалось получить список ссылок</string>
+    <string name="mylinks_rate_limited">Слишком много запросов - попробуйте позже</string>
     <string name="settings_empty_servers">Нет добавленных серверов</string>
     <string name="provider_vk_calls">VK Звонки</string>
     <string name="server_delete_confirm_title">Удалить сервер?</string>
@@ -508,7 +624,6 @@
     <string name="server_actions">Действия с сервером</string>
     <string name="menu_delete_server">Удалить сервер</string>
     <string name="menu_rename_server">Переименовать</string>
-    <string name="menu_clone_server">Клонировать</string>
     <string name="rename_server_title">Переименовать сервер</string>
     <string name="server_name_label">Имя сервера</string>
     <string name="save">Сохранить</string>
@@ -592,8 +707,56 @@
     <string name="backup_restore_bad_file">Неверный формат файла</string>
 
     <!-- О проекте -->
+    <string name="about_tg_section">Мы в Telegram</string>
+<string name="about_tg_channel">Новостной канал</string>
+<string name="about_tg_bot">Телеграм-бот</string>
+
     <string name="settings_about">О проекте</string>
     <string name="settings_about_desc">Версия</string>
+    <string name="settings_support">Написать в поддержку</string>
+    <string name="settings_support_desc">Чат с поддержкой в приложении</string>
+    <string name="settings_admin_chat">Чат поддержки</string>
+    <string name="settings_admin_chat_desc">Ответы на обращения пользователей</string>
+    <string name="support_choice_text">Куда написать: в Telegram-бот или в чат внутри приложения</string>
+    <string name="notif_channel_support">Ответы поддержки</string>
+    <string name="notif_support_title">Поддержка ответила</string>
     <string name="about_description">FreeFi проксирует WireGuard и Xray-трафик через публичные TURN-сервера. Открытый исходный код и никакой телеметрии: все настройки хранятся только на вашем устройстве.</string>
     <string name="about_links">Ссылки</string>
+
+    <!-- Чат поддержки (пользователь) -->
+    <string name="support_title">Поддержка</string>
+    <string name="support_empty">Напишите нам — ответим здесь же в приложении</string>
+    <string name="support_input_hint">Сообщение</string>
+    <string name="support_caption_hint">Подпись к файлу</string>
+    <string name="support_send">Отправить</string>
+    <string name="support_attach">Прикрепить файл</string>
+    <string name="support_attach_remove">Убрать вложение</string>
+    <string name="support_attachment">Вложение</string>
+    <string name="support_attachment_unreadable">Не удалось прочитать файл</string>
+    <string name="support_attachment_too_large">Файл больше 25 МБ — выберите другой</string>
+    <string name="support_sending_attachment">Отправка файла: %1$s</string>
+    <string name="support_attachment_sent">Файл отправлен</string>
+    <string name="support_error_rate_limited">Слишком много сообщений, подождите минуту</string>
+    <string name="support_error_too_long">Сообщение слишком длинное (максимум 2000 символов)</string>
+    <string name="support_error_too_large">Файл больше 25 МБ</string>
+    <string name="support_error_bad_type">Такой файл отправить нельзя</string>
+    <string name="support_error_quota_exceeded">Лимит вложений исчерпан — попробуйте позже</string>
+    <string name="support_error_bad_input">Сервер не принял сообщение — попробуйте ещё раз</string>
+    <string name="support_error_unreachable">Сервер недоступен — попробуйте позже</string>
+
+    <!-- Обращение в поддержку из экрана подключения -->
+    <string name="support_contact_button">Обратиться в поддержку</string>
+    <string name="support_contact_title">Обратиться в поддержку</string>
+    <string name="support_contact_tg">Написать в Telegram</string>
+    <string name="support_contact_inapp">Написать в приложении</string>
+
+    <!-- Консоль чата поддержки (админ) -->
+    <string name="admin_chat_title">Чат поддержки</string>
+    <string name="admin_chat_list_empty">Обращений пока нет</string>
+    <string name="admin_chat_reply_hint">Ответ</string>
+    <string name="admin_chat_delete">Удалить</string>
+    <string name="admin_chat_delete_title">Удалить историю чата?</string>
+    <string name="admin_chat_delete_text">История переписки с этим пользователем будет удалена с сервера. Восстановить её нельзя.</string>
+    <string name="admin_chat_delete_confirm">Удалить</string>
+    <string name="admin_chat_messages_format">Сообщений: %1$d</string>
 </resources>

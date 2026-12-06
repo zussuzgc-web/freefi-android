@@ -23,10 +23,49 @@ object ProxyStore {
     private const val LOG_FLUSH_MS = 120L
     private const val ERROR_RESET_MS = 4_000L
 
+    /** Диагностика статистики: есть ли файл buckets после flush и его размер. */
+    var statsDiag: (() -> String?)? = null
+
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     private val _status = MutableStateFlow(ProxyStatus())
     val status: StateFlow<ProxyStatus> = _status.asStateFlow()
+
+    /**
+     * Тихие переподключения ядра смену фазы не эмитят, а UI о них знать должен
+     * (случайный фон). Счётчик растёт на каждый реальный reconnect.
+     */
+    private val reconnectCounter = AtomicLong(0)
+    private val _reconnectSeq = MutableStateFlow(0L)
+    val reconnectSeq: StateFlow<Long> = _reconnectSeq.asStateFlow()
+
+    fun noteReconnect() {
+        _reconnectSeq.value = reconnectCounter.incrementAndGet()
+    }
+
+    /**
+     * Подключению нужен вход в ВК (нет токена или ядро вернуло AUTH_EXPIRED):
+     * ставится из ProxyViewModel/сервиса, снимает диалог входа.
+     */
+    private val _vkLoginNeeded = MutableStateFlow(false)
+    val vkLoginNeeded: StateFlow<Boolean> = _vkLoginNeeded.asStateFlow()
+
+    fun setVkLoginNeeded(needed: Boolean) {
+        _vkLoginNeeded.value = needed
+    }
+
+    /**
+     * Браузер открыт ради токена ВК: сервису автонажатия можно жать
+     * «Продолжить как <Имя>». Ставится сервисом перед открытием браузера,
+     * снимается, когда токен вернулся (ProxyViewModel.onVkLogin). Без флага
+     * служба автонажатия мертва - никаких чужих кнопок она не трогает.
+     */
+    private val _vkAutoClick = MutableStateFlow(false)
+    val vkAutoClick: StateFlow<Boolean> = _vkAutoClick.asStateFlow()
+
+    fun setVkAutoClick(active: Boolean) {
+        _vkAutoClick.value = active
+    }
 
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
@@ -60,10 +99,17 @@ object ProxyStore {
         if (_status.value.phase != ProxyPhase.Error) idle()
     }
 
-    /** Сессия не состоялась. Ошибка сама гаснет - иначе кнопка залипает в красном. */
+    /**
+     * Сессия не состоялась. Ошибка сама гаснет - иначе кнопка залипает в красном.
+     * Исключение - ошибка ссылки на звонок ВК: она не гаснет, пока пользователь
+     * не вставит ссылку (иначе кнопка «Вставить ссылку» исчезает через пару секунд,
+     * а без неё из этой ошибки выхода нет).
+     */
     fun fail(message: String) {
         val generation = errorSeq.incrementAndGet()
-        _status.value = ProxyStatus(phase = ProxyPhase.Error, error = message)
+        val status = ProxyStatus(phase = ProxyPhase.Error, error = message)
+        _status.value = status
+        if (status.linkError) return
         scope.launch {
             delay(ERROR_RESET_MS)
             // Своё поколение: за 4 секунды состояние могла сменить и новая ошибка,
@@ -82,7 +128,18 @@ object ProxyStore {
             } else {
                 it.connectedSince
             }
-            it.copy(phase = phase, active = active, total = total, error = error, connectedSince = connected)
+            val captchaUrl = if (phase == ProxyPhase.Error) "" else it.captchaUrl
+            // Подключились - квотное сообщение устарело: каналы поднялись.
+            val quotaStuck = if (phase == ProxyPhase.Connected) false else it.quotaStuck
+            it.copy(
+                phase = phase,
+                active = active,
+                total = total,
+                error = error,
+                connectedSince = connected,
+                captchaUrl = captchaUrl,
+                quotaStuck = quotaStuck
+            )
         }
     }
 
@@ -120,6 +177,11 @@ object ProxyStore {
         // Файл ведём всегда: он нужен ровно тогда, когда экран логов был выключен, а
         // разбирать отвал уже поздно. Флаг гасит только вывод в UI.
         file?.append(message, level)
+        // До гейта logsEnabled: ядро честно сообщает о квоте TURN VK (486) даже при
+        // выключенном экране логов, а UI обязан показать причину вместо «Подключение…».
+        if (message.contains("Allocation Quota", ignoreCase = true)) {
+            _status.update { it.copy(quotaStuck = true) }
+        }
         if (!logsEnabled) return
         val entry = LogEntry(logSeq.getAndIncrement(), message, level)
         synchronized(logBuffer) {

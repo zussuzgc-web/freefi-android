@@ -1,5 +1,6 @@
 package com.freeturn.app.ui.screens.addserver
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,7 +12,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -21,14 +24,24 @@ import com.freeturn.app.R
 import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.ui.theme.Spacing
 
-/** Поле импорта по ссылке: кнопка читает буфер обмена и отдаёт его в LinkImportBus. */
+/** Поле импорта по ссылке: клик по карточке или кнопке читает буфер и отдаёт его в LinkImportBus. */
 @Composable
 internal fun PasteLinkField(onPaste: () -> Unit) {
     val context = LocalContext.current
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            // Кликабельна вся строка: тап по тексту «Вставьте ссылку» - та же
+            // вставка, что и по кнопке справа (иначе «поле выглядит мёртвым»).
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
+                onPaste()
+            }
     ) {
         Row(
             modifier = Modifier.padding(start = Spacing.xl, end = Spacing.sm, top = Spacing.sm, bottom = Spacing.sm),

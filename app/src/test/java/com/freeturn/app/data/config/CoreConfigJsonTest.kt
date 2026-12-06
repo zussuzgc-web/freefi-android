@@ -53,6 +53,17 @@ class CoreConfigJsonTest {
         assertEquals(ClientConfig.WG_MTU, tunnel["mtu"]!!.jsonPrimitive.content.toInt())
     }
 
+    // Nullable-поле с explicitNulls=false: без токена ключа в JSON нет (старое ядро
+    // без этого поля конфиг не отвергнет), с токеном - есть.
+    @Test
+    fun vkUserTokenOnlyWhenSet() {
+        val vk = parse(base)["vk"]!!.jsonObject
+        assertTrue(!vk.keys.contains("userToken"))
+
+        val withToken = parse(base.copy(vkUserToken = "vk1.a.abc"))["vk"]!!.jsonObject
+        assertEquals("vk1.a.abc", withToken["userToken"]!!.jsonPrimitive.content)
+    }
+
     // Лишний ключ в proxy валит старт ядра (DisallowUnknownFields), а не тест схемы.
     @Test
     fun proxyHasModeAndListen() {

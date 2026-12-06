@@ -68,13 +68,18 @@ import com.freeturn.app.ui.theme.extendedColorScheme
 import com.freeturn.app.ui.util.copyToClipboard
 import com.freeturn.app.viewmodel.proxy.ProxyViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 /** Вкладка логов: терминальная панель с подсветкой по уровню. */
 @Composable
-fun LogsScreen(proxyViewModel: ProxyViewModel) {
+fun LogsScreen(
+    proxyViewModel: ProxyViewModel,
+    onSendLogsToSupport: (File) -> Unit
+) {
     val context = LocalContext.current
     val logs by proxyViewModel.logs.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -114,6 +119,17 @@ fun LogsScreen(proxyViewModel: ProxyViewModel) {
                 onShare = {
                     HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
                     scope.launch { shareLogFile(context, proxyViewModel, snackbarHostState) }
+                },
+                onSupport = {
+                    HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
+                    scope.launch {
+                        val file = exportLogFile(context, proxyViewModel)
+                        if (file != null) {
+                            onSendLogsToSupport(file)
+                        } else {
+                            snackbarHostState.showSnackbar(context.getString(R.string.logs_share_empty))
+                        }
+                    }
                 },
                 onClear = {
                     HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
@@ -168,32 +184,45 @@ private fun LazyListState.isAtBottom(): Boolean {
 }
 
 /**
- * Expressive FAB-меню действий над логами: по тапу раскрывает "Копировать" и "Очистить".
- * Пункты no-op при пустом логе.
- */
-/**
  * Экранный буфер обрывается на перезапуске прокси, а файл - нет: для разбора отвалов
- * отправлять надо именно его.
+ * отправлять надо именно его. null = экспортировать нечего.
  */
+private suspend fun exportLogFile(
+    context: Context,
+    proxyViewModel: ProxyViewModel,
+    name: String = "freefy-log-${UUID.randomUUID()}.txt"
+): File? {
+    val dir = File(context.cacheDir, "logs").apply { mkdirs() }
+    val target = File(dir, name)
+    val ok = withContext(Dispatchers.IO) { proxyViewModel.exportLogs(target) }
+    if (!ok) {
+        target.delete()
+        return null
+    }
+    return target
+}
+
 private suspend fun shareLogFile(
     context: Context,
     proxyViewModel: ProxyViewModel,
     snackbarHostState: SnackbarHostState
 ) {
-    val dir = File(context.cacheDir, "logs").apply { mkdirs() }
-    val target = File(dir, "freefy-log.txt")
-    val ok = withContext(Dispatchers.IO) { proxyViewModel.exportLogs(target) }
-    if (!ok) {
+    val target = exportLogFile(context, proxyViewModel)
+    if (target == null) {
         snackbarHostState.showSnackbar(context.getString(R.string.logs_share_empty))
         return
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
     val send = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
+        // text/plain Telegram считает «не поддерживаемым форматом» для вложений -
+        // официальный файловый формат администраторам логов: октет-поток.
+        type = "application/octet-stream"
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(send, null))
+    delay(60_000)
+    target.delete()
 }
 
 @Composable
@@ -201,6 +230,7 @@ private fun LogsActionsFab(
     hasLogs: Boolean,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onSupport: () -> Unit,
     onClear: () -> Unit
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -228,11 +258,15 @@ private fun LogsActionsFab(
             icon = { Icon(painterResource(R.drawable.content_copy_24px), contentDescription = null) },
             text = { Text(stringResource(R.string.copy)) }
         )
-        // Без hasLogs: файл переживает очистку экрана, отправлять его есть смысл всегда.
         FloatingActionButtonMenuItem(
             onClick = { expanded = false; onShare() },
             icon = { Icon(painterResource(R.drawable.share_24px), contentDescription = null) },
             text = { Text(stringResource(R.string.logs_share_file)) }
+        )
+        FloatingActionButtonMenuItem(
+            onClick = { expanded = false; onSupport() },
+            icon = { Icon(painterResource(R.drawable.chat_24px), contentDescription = null) },
+            text = { Text(stringResource(R.string.logs_send_support)) }
         )
         FloatingActionButtonMenuItem(
             onClick = { expanded = false; if (hasLogs) onClear() },

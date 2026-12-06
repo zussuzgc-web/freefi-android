@@ -237,11 +237,24 @@ class ProxyEngine(private val stateDir: String) {
      */
     fun reconnect(dnsServers: String) {
         if (running == 0L) return
+        ProxyStore.noteReconnect()
         scope.launch {
             runCatching {
                 Mobile.setDNSServers(dnsServers)
                 Mobile.reconnect()
             }.onFailure { ProxyStore.log("Переподключение не удалось: ${it.message}", LogLevel.Warning) }
+        }
+    }
+
+    /**
+     * Смена DNS на той же физической сети: ядро подменяет резолверы на лету,
+     * аллокации и туннель не трогаются (без рецикла). Пустая строка - no-op ядра.
+     */
+    fun setDnsServers(dnsServers: String) {
+        if (running == 0L) return
+        scope.launch {
+            runCatching { Mobile.setDNSServers(dnsServers) }
+                .onFailure { ProxyStore.log("Применение DNS не удалось: ${it.message}", LogLevel.Warning) }
         }
     }
 

@@ -18,18 +18,23 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +79,9 @@ internal fun ConnectionHero(
     uptimeText: String?,
     decorEnabled: Boolean,
     onToggle: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Ссылка на звонок ВК умерла: кнопка уводит в окно замены ссылки. */
+    onFixLink: (() -> Unit)? = null
 ) {
     val kind = status.phase.heroKind()
     val reducedMotion = LocalReducedMotion.current
@@ -101,6 +108,26 @@ internal fun ConnectionHero(
         Spacer(Modifier.height(20.dp))
 
         StatusLabel(status = status, reducedMotion = reducedMotion)
+
+        val fixLink = onFixLink
+        if (fixLink != null && status.phase == ProxyPhase.Error && status.linkError) {
+            Spacer(Modifier.height(12.dp))
+            // Заметная заливка (не текстовая кнопка): это единственный выход
+            // из ошибки ссылки на звонок.
+            Button(
+                onClick = fixLink,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = Spacing.xl, vertical = Spacing.sm),
+                modifier = Modifier.widthIn(min = 180.dp)
+            ) {
+                Icon(
+                    painterResource(R.drawable.link_24px),
+                    contentDescription = null
+                )
+                Spacer(Modifier.width(Spacing.xs))
+                Text(stringResource(R.string.fix_link_action))
+            }
+        }
 
         Spacer(Modifier.height(10.dp))
 
@@ -294,8 +321,14 @@ private fun StatusLabel(status: ProxyStatus, reducedMotion: Boolean) {
         ProxyPhase.Connected -> stringResource(
             if (status.tunnelUp) R.string.tunnel_active else R.string.proxy_active
         )
-        ProxyPhase.Starting, ProxyPhase.Connecting -> stringResource(R.string.proxy_connecting)
-        ProxyPhase.Error -> status.error.ifBlank { stringResource(R.string.notif_proxy_connect_error) }
+        ProxyPhase.Starting, ProxyPhase.Connecting ->
+            if (status.quotaStuck && status.active == 0) {
+                stringResource(R.string.proxy_quota_stuck)
+            } else {
+                stringResource(R.string.proxy_connecting)
+            }
+        ProxyPhase.Error -> status.friendlyError
+            ?: status.error.ifBlank { stringResource(R.string.notif_proxy_connect_error) }
         ProxyPhase.Captcha -> stringResource(R.string.proxy_captcha_required)
         ProxyPhase.Idle -> stringResource(R.string.proxy_press_to_start)
     }

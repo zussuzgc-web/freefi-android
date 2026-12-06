@@ -30,7 +30,25 @@ data class ClientConfig(
     val subscriptionExpiresEpoch: Long = 0L,
     /** TCP-порт HTTP-statusd на сервере (порт прослушки туннеля + 1); 0 = статус недоступен. */
     val statusPort: Int = 0,
-    val clientId: String = ""
+    val clientId: String = "",
+    /** Метод обхода: vk = текущее ядро, telemost/wbstream = olcrtc. */
+    val rtcMethod: String = RtcMethod.VK,
+    /** Транспорт olcrtc (vp8channel для telemost/wbstream). */
+    val rtcTransport: String = "vp8channel",
+    /** Комната Telemost/WB Stream, созданная админом. */
+    val rtcRoom: String = "",
+    /** 64-hex ключ шифрования olcrtc (из ссылки). */
+    val rtcKey: String = "",
+    /** Опциональный токен провайдера. */
+    val rtcToken: String = "",
+    /**
+     * Токен ВК для авторизованного режима ядра (`-vk-user-token`). Живёт только
+     * на устройстве: хранится в AppPreferences, в [com.freeturn.app.data.server.ServerJson]
+     * и ссылки не попадает, поэтому поля здесь - носитель для [toCoreJson].
+     */
+    val vkUserToken: String = "",
+    /** Момент получения [vkUserToken] (epochMillis); ядро считает токен живым сутки. */
+    val vkUserTokenAt: Long = 0L
 ) {
     val wireGuardActive: Boolean
         get() = tunnelTransport == TunnelTransport.WIREGUARD && wireGuardConfig.isNotBlank()

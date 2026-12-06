@@ -115,6 +115,7 @@ fun AboutScreen(
                     onInstall = { settingsViewModel.installUpdate() },
                     onReset = { settingsViewModel.resetUpdateState() }
                 )
+                TelegramLinksSection()
             }
         }
     }
@@ -159,6 +160,46 @@ private fun AboutHero(appVersion: String, onLogoTap: () -> Unit = {}) {
                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
+            )
+        }
+    }
+}
+
+/** Ссылки проекта: новостной канал и Телеграм-бот - открытие через системный намер. */
+@Composable
+private fun TelegramLinksSection() {
+    val context = LocalContext.current
+    val openInTelegram: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Text(
+                stringResource(R.string.about_tg_section),
+                style = MaterialTheme.typography.titleMedium
+            )
+            OutlinedButton(onClick = { openInTelegram("https://t.me/FreeFy0") }) {
+                Text(stringResource(R.string.about_tg_channel))
+            }
+            OutlinedButton(onClick = { openInTelegram("https://t.me/FreeFi_bot") }) {
+                Text(stringResource(R.string.about_tg_bot))
+            }
+            Text(
+                stringResource(R.string.about_tg_bot_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

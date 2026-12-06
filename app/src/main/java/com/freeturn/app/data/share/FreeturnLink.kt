@@ -1,6 +1,7 @@
 package com.freeturn.app.data.share
 
 import com.freeturn.app.data.config.KcpProfile
+import com.freeturn.app.data.config.RtcMethod
 import org.json.JSONObject
 import java.util.Base64
 
@@ -32,7 +33,17 @@ data class FreeturnLink(
     val name: String = "",
     /** Ссылка на звонок владельца - опционально, иначе получатель вводит свою. */
     val vkLink: String = "",
-    val wgConf: String = ""
+    val wgConf: String = "",
+    /** Метод olcrtc: telemost / wbstream. Отсутствует = vk. */
+    val rtcMethod: String = RtcMethod.VK,
+    /** Транспорт olcrtc. */
+    val rtcTransport: String = "",
+    /** Комната провайдера. */
+    val rtcRoom: String = "",
+    /** 64-hex ключ шифрования. */
+    val rtcKey: String = "",
+    /** Опциональный токен. */
+    val rtcToken: String = ""
 ) {
     fun encode(): String {
         val sb = StringBuilder("{")
@@ -58,6 +69,13 @@ data class FreeturnLink(
         if (name.isNotEmpty()) sb.field("name", jsonString(name))
         if (vkLink.isNotEmpty()) sb.field("vk", jsonString(vkLink))
         if (wgConf.isNotEmpty()) sb.field("wg", jsonString(wgConf))
+        if (rtcMethod != RtcMethod.VK) {
+            sb.field("rtc", jsonString(rtcMethod))
+            if (rtcTransport.isNotEmpty()) sb.field("rtct", jsonString(rtcTransport))
+            if (rtcRoom.isNotEmpty()) sb.field("room", jsonString(rtcRoom))
+            if (rtcKey.isNotEmpty()) sb.field("rkey", jsonString(rtcKey))
+            if (rtcToken.isNotEmpty()) sb.field("rtok", jsonString(rtcToken))
+        }
         sb.append('}')
         return SCHEME + Base64.getUrlEncoder().withoutPadding()
             .encodeToString(sb.toString().toByteArray(Charsets.UTF_8))
@@ -112,7 +130,14 @@ data class FreeturnLink(
                 kcp = o.optJSONObject("kcp")?.let(::parseKcp),
                 name = o.optString("name"),
                 vkLink = o.optString("vk"),
-                wgConf = o.optString("wg")
+                wgConf = o.optString("wg"),
+                rtcMethod = RtcMethod.normalize(
+                    o.optString("rtc").ifBlank { o.optString("provider") }
+                ),
+                rtcTransport = o.optString("rtct"),
+                rtcRoom = o.optString("room"),
+                rtcKey = o.optString("rkey"),
+                rtcToken = o.optString("rtok")
             )
         }
 

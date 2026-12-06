@@ -24,7 +24,7 @@ android {
         // gomobile собирает ядро с -androidapi 24.
         minSdk = 24
         targetSdk = 37
-        versionName = "6.1.0" // x-release-please-version
+        versionName = "7.2.3" // x-release-please-version
         // Производный от versionName (M*10000+m*100+p) - release-please бампит только строку версии
         versionCode = versionName!!.split(".").let { (ma, mi, pa) ->
             ma.toInt() * 10000 + mi.toInt() * 100 + pa.toInt()
@@ -34,6 +34,21 @@ android {
         val updateUrl = System.getenv("FT_UPDATE_URL")
             ?: "https://api.github.com/repos/zussuzgc-web/freefi-android/releases/latest"
         buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
+        // Штатный платёжный сервер (host:port statusd) для покупки НОВЫХ подписок,
+        // когда в приложении нет ни одного сервера; переопределяется env FT_PAY_HOST.
+        // Дефолт s2 (боевой) - новые подписки создаются на нём; у s2 statusd на 56001.
+        val payHost = System.getenv("FT_PAY_HOST") ?: "94.249.184.241:56001"
+        buildConfigField("String", "PAY_HOST", "\"$payHost\"")
+        // Адреса чата поддержки (host:port statusd через запятую); переопределяется
+        // env FT_CHAT_HOST. Первый - основной, остальные - запасные: при недоступности
+        // основного чат автоматически уходит на следующий (см. ChatHost/ChatTransport).
+        val chatHost = System.getenv("FT_CHAT_HOST") ?: "77.90.52.175:56257,94.249.184.241:56001"
+        buildConfigField("String", "CHAT_HOST", "\"$chatHost\"")
+        // Адреса восстановления «Моих ссылок» (host:port statusd через запятую);
+        // переопределяется env FT_MY_HOSTS. Bind уходит на statusd активного
+        // сервера, список закреплённых ссылок тянется со всех адресов (MyHosts).
+        val myHosts = System.getenv("FT_MY_HOSTS") ?: "77.90.52.175:56257,94.249.184.241:56001"
+        buildConfigField("String", "MY_HOSTS", "\"$myHosts\"")
     }
 
     splits {
@@ -46,6 +61,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     }
 
@@ -145,53 +163,14 @@ dependencies {
     testImplementation(libs.kotlinxCoroutinesTest)
 }
 
-abstract class AssembleControlScript : DefaultTask() {
-    // Файловые коллекции вместо InputDirectory: в open-source checkout
-    // server-control может отсутствовать, и сборка не должна падать на валидации.
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val srcFiles: ConfigurableFileCollection
-
-    /** server-control/dist со статусами statusd-linux-<arch> (боевые бинарники). */
-    @get:InputFiles
-    @get:Optional
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val distFiles: ConfigurableFileCollection
-
-    @get:OutputDirectory
-    abstract val outDir: DirectoryProperty
-
-    @TaskAction
-    fun assemble() {
-        val out = outDir.get().asFile
-        out.mkdirs()
-        val parts = srcFiles.files
-            .filter { it.isFile && it.extension == "sh" }
-            .sortedBy { it.name }
-        if (parts.isEmpty()) {
-            // server-control/src может отсутствовать в упрощённом checkout (open-source):
-            // ассет контроля сервера не кладём, остальная сборка не страдает.
-            logger.warn("control.sh: нет .sh модулей, ассет пропущен")
-            return
-        }
-        File(out, "free-turn-control.sh").writeText(
-            parts.joinToString("\n") { it.readText().trimEnd('\n') } + "\n"
-        )
-
-        // Статусы-демоны для гостей без SSH: кладём рядом со скриптом (тот же
-        // generated assets dir). Нет папки/файлов - просто без статусов.
-        distFiles.files
-            .filter { it.isFile && it.name.startsWith("statusd-linux-") }
-            .forEach { src -> src.copyTo(File(out, src.name), overwrite = true) }
-    }
-}
+// Class AssembleControlScript lives in buildSrc/ControlScriptAssets.kt
+// (Gradle 9.x rejects inner task classes in script scope).
 
 val assembleControlScript = tasks.register<AssembleControlScript>("assembleControlScript") {
     description = "Склеивает server-control/src/*.sh и statusd-бинарники в assets"
     group = "build"
-    srcFiles.from(rootProject.layout.projectDirectory.dir("server-control/src"))
-    distFiles.from(rootProject.layout.projectDirectory.dir("server-control/dist"))
+    srcFiles.from(rootProject.layout.projectDirectory.dir("server-control/src").asFileTree)
+    distFiles.from(rootProject.layout.projectDirectory.dir("server-control/dist").asFileTree)
 }
 
 androidComponents {
@@ -203,149 +182,7 @@ androidComponents {
     }
 }
 
-/**
- * Тянет `freeturn.aar` (ядро + gomobile-биндинг) из релизов free-turn-proxy
- * в app/libs. Версия `local` - брать уже лежащий файл и в сеть не ходить.
- */
-abstract class FetchFreeturnAar : DefaultTask() {
-    @get:Input
-    abstract val repo: Property<String>
-
-    /** "latest", "local" или конкретный тег/версия ("2.1.0", "v2.1.0"). */
-    @get:Input
-    abstract val version: Property<String>
-
-    @get:Input
-    @get:Optional
-    abstract val token: Property<String>
-
-    /** Вне build/ - переживает clean, общий на все проекты. */
-    @get:Internal
-    abstract val cacheDir: DirectoryProperty
-
-    @get:OutputFile
-    abstract val aarFile: RegularFileProperty
-
-    @TaskAction
-    fun fetch() {
-        val aar = aarFile.get().asFile
-        val stamp = File(aar.parentFile, ".aar-version")
-        val installed = if (stamp.isFile) stamp.readText().trim() else null
-
-        if (version.get().trim().equals("local", ignoreCase = true)) {
-            if (!aar.isFile) throw GradleException("FreeTurn aar: freeturnAar=local, но ${aar.path} нет")
-            didWork = false
-            return
-        }
-
-        val tag = try {
-            resolveTag()
-        } catch (e: Exception) {
-            // Оффлайн со скачанным ядром - не повод ронять сборку
-            if (aar.isFile && installed != null) {
-                logger.warn("FreeTurn aar: не удалось узнать версию (${e.message}), оставляю $installed")
-                return
-            }
-            throw GradleException("FreeTurn aar: не удалось определить версию из ${repo.get()}: ${e.message}", e)
-        }
-
-        if (tag == installed && aar.isFile) {
-            didWork = false
-            return
-        }
-
-        val base = "https://github.com/${repo.get()}/releases/download/$tag"
-        val cache = File(cacheDir.get().asFile, tag).apply { mkdirs() }
-        val sums = cachedFile(File(cache, "checksums.txt"), "$base/checksums.txt")
-            .readLines()
-            .mapNotNull { line ->
-                val p = line.trim().split(Regex("\\s+"))
-                if (p.size == 2) p[1].removePrefix("*") to p[0] else null
-            }.toMap()
-
-        val src = cachedFile(File(cache, ASSET), "$base/$ASSET")
-        val expected = sums[ASSET]
-            ?: throw GradleException("FreeTurn aar: $ASSET нет в checksums.txt релиза $tag")
-        val actual = sha256(src)
-        if (!actual.equals(expected, ignoreCase = true)) {
-            src.delete()
-            throw GradleException("FreeTurn aar: sha256 не сошёлся ($actual != $expected)")
-        }
-        aar.parentFile.mkdirs()
-        src.copyTo(aar, overwrite = true)
-
-        stamp.writeText(tag)
-        logger.lifecycle("FreeTurn aar: $tag -> ${aar.path}")
-    }
-
-    private fun resolveTag(): String {
-        val v = version.get().trim()
-        if (!v.equals("latest", ignoreCase = true)) return if (v.startsWith("v")) v else "v$v"
-        val json = String(
-            httpGet("https://api.github.com/repos/${repo.get()}/releases/latest", "application/vnd.github+json"),
-            Charsets.UTF_8
-        )
-        return Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"").find(json)?.groupValues?.get(1)
-            ?: throw GradleException("нет tag_name в ответе GitHub API")
-    }
-
-    private fun cachedFile(dest: File, url: String): File {
-        if (dest.isFile && dest.length() > 0) return dest
-        val tmp = File(dest.parentFile, "${dest.name}.part")
-        tmp.writeBytes(httpGet(url, "application/octet-stream"))
-        tmp.renameTo(dest)
-        return dest
-    }
-
-    private fun httpGet(url: String, accept: String): ByteArray {
-        var current = URI(url).toURL()
-        repeat(6) {
-            val conn = (current.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 30_000
-                readTimeout = 300_000
-                setRequestProperty("Accept", accept)
-                setRequestProperty("User-Agent", "freeturn-android-build")
-                // Токен только на github.com - на редиректе в CDN он ломает подписанный URL
-                val t = token.orNull
-                if (!t.isNullOrBlank() && current.host.endsWith("github.com")) {
-                    setRequestProperty("Authorization", "Bearer $t")
-                }
-            }
-            try {
-                when (val code = conn.responseCode) {
-                    in 200..299 -> return conn.inputStream.use { it.readBytes() }
-                    301, 302, 303, 307, 308 -> {
-                        val loc = conn.getHeaderField("Location")
-                            ?: throw GradleException("редирект без Location на $current")
-                        current = URI(current.toURI().resolve(loc).toString()).toURL()
-                    }
-                    else -> throw GradleException("HTTP $code на $current")
-                }
-            } finally {
-                conn.disconnect()
-            }
-        }
-        throw GradleException("слишком много редиректов на $url")
-    }
-
-    private fun sha256(file: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buf = ByteArray(1 shl 16)
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
-
-    private companion object {
-        const val ASSET = "freeturn.aar"
-    }
-}
+// Class FetchFreeturnAar lives in buildSrc/ControlScriptAssets.kt.
 
 val fetchFreeturnAar = tasks.register<FetchFreeturnAar>("fetchFreeturnAar") {
     description = "Качает freeturn.aar из релизов free-turn-proxy в app/libs"

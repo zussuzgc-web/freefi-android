@@ -1,6 +1,9 @@
 package com.freeturn.app.domain.share
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatusdClientTest {
@@ -36,5 +39,45 @@ class StatusdClientTest {
         assertEquals("::1", StatusdClient.hostOf("[::1]:56000"))
         assertEquals("example.com", StatusdClient.hostOf("example.com"))
         assertEquals("", StatusdClient.hostOf(""))
+    }
+
+    @Test
+    fun `support chat parses attachment metadata`() {
+        val body = """{"ok":true,"messages":[{"t":100,"from":"user","text":"log","attachment":{"id":"a1","name":"freefy-log.txt","mime":"text/plain","size":12}}]}"""
+        val messages = StatusdClient.parseSupportChat(body)
+        assertEquals(1, messages.size)
+        val attachment = messages[0].attachment
+        assertNotNull(attachment)
+        assertEquals("a1", attachment!!.id)
+        assertEquals("freefy-log.txt", attachment.name)
+        assertEquals("text/plain", attachment.mime)
+        assertEquals(12L, attachment.size)
+    }
+
+    @Test
+    fun `support chat tolerates missing and garbage attachments`() {
+        val withoutField = StatusdClient.parseSupportChat(
+            """{"ok":true,"messages":[{"t":1,"from":"admin","text":"hi"}]}"""
+        )
+        assertEquals(1, withoutField.size)
+        assertNull(withoutField[0].attachment)
+
+        val garbage = StatusdClient.parseSupportChat(
+            """{"ok":true,"messages":[{"t":2,"from":"user","text":"x","attachment":"oops"},{"t":3,"from":"user","text":"y","attachment":{"name":"no-id"}},{"t":4,"from":"user","text":"z"}]}"""
+        )
+        assertEquals(3, garbage.size)
+        assertTrue(garbage.all { it.attachment == null })
+    }
+
+    @Test
+    fun `support error codes map to send results`() {
+        assertEquals(SupportSendResult.RateLimited, StatusdClient.supportErrorResult("rate_limited"))
+        assertEquals(SupportSendResult.TooLong, StatusdClient.supportErrorResult("too_long"))
+        assertEquals(SupportSendResult.TooLarge, StatusdClient.supportErrorResult("too_large"))
+        assertEquals(SupportSendResult.BadType, StatusdClient.supportErrorResult("bad_type"))
+        assertEquals(SupportSendResult.QuotaExceeded, StatusdClient.supportErrorResult("quota_exceeded"))
+        assertEquals(SupportSendResult.BadInput, StatusdClient.supportErrorResult("bad_input"))
+        assertEquals(SupportSendResult.BadInput, StatusdClient.supportErrorResult("internal"))
+        assertEquals(SupportSendResult.BadInput, StatusdClient.supportErrorResult(""))
     }
 }

@@ -8,7 +8,9 @@ import kotlinx.serialization.json.Json
 /**
  * Зеркало `config.ClientJSON` из ядра. Декодер в Go строгий
  * (`DisallowUnknownFields`) и молча не теряет опечатки, поэтому имена полей
- * менять только вместе с Go-схемой.
+ * менять только вместе с Go-схемой. Схема обновляется синхронно с ядром:
+ * новые опциональные поля (`vk.userToken`) появляются следом за правкой
+ * в `config.ClientJSON`.
  */
 @Serializable
 data class CoreConfigJson(
@@ -52,6 +54,12 @@ data class CoreConfigJson(
         val streamsPerCred: Int,
         val manualCaptcha: Boolean,
         val platform: String,
+        /**
+         * Авторизованный режим ядра (CLI `-vk-user-token`). Nullable с дефолтом -
+         * как поле kcp: null не сериализуется (explicitNulls=false), и конфиг без
+         * токена остаётся приемлемым для ядра без этого поля.
+         */
+        val userToken: String? = null,
     )
 
     @Serializable
@@ -135,6 +143,8 @@ fun ClientConfig.toCoreJson(
                     ?: ClientConfig.DEFAULT_STREAMS_PER_CRED,
                 manualCaptcha = manualCaptcha,
                 platform = CoreConfigJson.PLATFORM_MOBILE,
+                // Пустой токен не уезжает в JSON: ядро тогда работает как раньше.
+                userToken = vkUserToken.takeIf { it.isNotBlank() },
             ),
             obf = CoreConfigJson.Obf(
                 profile = if (obfOn) srv.obfProfile else ObfProfile.NONE,

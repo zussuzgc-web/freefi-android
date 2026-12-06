@@ -108,16 +108,22 @@ fun CaptchaWebViewDialog(
     }
 }
 
+private class RetryState {
+    var runnable: Runnable? = null
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun CaptchaWebView(url: String) {
     val context = LocalContext.current
     var progress by remember { mutableFloatStateOf(0f) }
+    val retryState = remember { RetryState() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = {
+                var retried = false
                 WebView(context).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
@@ -127,6 +133,23 @@ private fun CaptchaWebView(url: String) {
                             view: WebView,
                             request: android.webkit.WebResourceRequest
                         ): Boolean = !isLocalCaptchaUrl(request.url.toString())
+
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: android.webkit.WebResourceRequest,
+                            error: android.webkit.WebResourceError
+                        ) {
+                            if (!request.isForMainFrame) return
+                            retryState.runnable?.let { view.removeCallbacks(it) }
+                            retryState.runnable = null
+                            if (retried) return
+                            retried = true
+                            val retry = Runnable {
+                                if (view.isAttachedToWindow) view.loadUrl(url)
+                            }
+                            retryState.runnable = retry
+                            view.postDelayed(retry, 1000L)
+                        }
                     }
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -136,7 +159,11 @@ private fun CaptchaWebView(url: String) {
                     loadUrl(url)
                 }
             },
-            onRelease = { it.destroy() }
+            onRelease = { view ->
+                retryState.runnable?.let { view.removeCallbacks(it) }
+                retryState.runnable = null
+                view.destroy()
+            }
         )
         if (progress < 1f) {
             LinearProgressIndicator(

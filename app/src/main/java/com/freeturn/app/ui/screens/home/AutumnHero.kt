@@ -45,16 +45,16 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Сезонное оформление героя: вращение фигуры кнопки пальцем, тёплый ореол и разлёт
- * листвы по нажатию. Флаг про сезон, а не про вкус пользователя: вкус живёт тумблером
- * в настройках, а этим снимается вся тема целиком, когда осень прошла. Форму и палитру
+ * Сезонное оформление героя: вращение фигуры кнопки пальцем, ореол и разлёт снежинок
+ * по нажатию. Флаг про сезон, а не про вкус пользователя: вкус живёт тумблером
+ * в настройках, а этим снимается вся тема целиком, когда зима прошла. Форму и палитру
  * кнопки не трогаем: на Material You цвета приходят с обоев, и своя пара выбивалась бы
  * из темы пользователя.
  */
 internal const val AUTUMN_VIBE = true
 
 private const val LEAF_COUNT = 7
-private const val BURST_MS = 950
+private const val BURST_MS = 1150
 
 /** Грань Cookie12Sided: на отпускании фигура доводится до кратного угла. */
 private const val SPIN_NOTCH_DEG = 30f
@@ -62,28 +62,6 @@ private const val SPIN_NOTCH_DEG = 30f
 /** Сектор разлёта: вверх и в стороны. Вниз лист не выстреливает, он туда падает сам. */
 private const val SPREAD_FROM_DEG = -170f
 private const val SPREAD_TO_DEG = -10f
-
-private val autumnLeavesLight = listOf(
-    Color(0xFFB4530A),
-    Color(0xFFD97706),
-    Color(0xFF8B3A0F),
-    Color(0xFFC98A12),
-    Color(0xFF9A6212),
-)
-
-private val autumnLeavesDark = listOf(
-    Color(0xFFFFB787),
-    Color(0xFFFFC46B),
-    Color(0xFFE98A4F),
-    Color(0xFFD9A441),
-    Color(0xFFFFD9A0),
-)
-
-// Тема не отдаёт darkTheme наружу, а Material You подменяет всю схему - светлота фона
-// единственный признак, верный и для статичных схем, и для динамических.
-@Composable
-private fun autumnLeafColors(): List<Color> =
-    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) autumnLeavesDark else autumnLeavesLight
 
 @Immutable
 private class Leaf(
@@ -93,11 +71,10 @@ private class Leaf(
     val scale: Float,
     val drift: Float,
     val delay: Float,
-    val colorIndex: Int,
 )
 
 // Свой сектор на лист с джиттером внутри: на случайных углах листья сбиваются в кучу.
-private fun leafBatch(seed: Int, colorCount: Int): List<Leaf> {
+private fun leafBatch(seed: Int): List<Leaf> {
     val rnd = Random(seed)
     val sector = (SPREAD_TO_DEG - SPREAD_FROM_DEG) / LEAF_COUNT
     return List(LEAF_COUNT) { i ->
@@ -111,7 +88,6 @@ private fun leafBatch(seed: Int, colorCount: Int): List<Leaf> {
             drift = (rnd.nextFloat() - 0.5f) * 0.7f,
             // Небольшой разбег по времени: одновременный старт читается как одно пятно.
             delay = rnd.nextFloat() * 0.18f,
-            colorIndex = rnd.nextInt(colorCount),
         )
     }
 }
@@ -153,14 +129,13 @@ internal fun AutumnLeafBurst(
     buttonSize: Dp,
     modifier: Modifier = Modifier
 ) {
-    val colors = autumnLeafColors()
-    val painter = painterResource(R.drawable.eco_24px)
+    val painter = painterResource(R.drawable.ic_snowflake_burst)
     val progress = remember { Animatable(1f) }
     var batch by remember { mutableStateOf(emptyList<Leaf>()) }
 
     LaunchedEffect(burstKey) {
         if (burstKey == 0) return@LaunchedEffect
-        batch = leafBatch(burstKey, colors.size)
+        batch = leafBatch(burstKey)
         progress.snapTo(0f)
         progress.animateTo(1f, tween(BURST_MS, easing = LinearEasing))
     }
@@ -176,12 +151,12 @@ internal fun AutumnLeafBurst(
         batch.forEach { leaf ->
             val lt = ((t - leaf.delay) / (1f - leaf.delay)).coerceIn(0f, 1f)
             if (lt <= 0f) return@forEach
-            // Вылет с торможением плюс равноускоренное падение - дуга подброшенного листа.
+            // Вылет с торможением плюс мягкое падение - снежинка плывёт, а не падает.
             val ease = 1f - (1f - lt) * (1f - lt)
             // Старт от кромки кнопки, а не из центра: иначе первые кадры - куча в одной точке.
             val dist = radius * (0.75f + 1.15f * leaf.speed * ease)
             val x = center.x + cos(leaf.angleRad) * dist + leaf.drift * radius * lt
-            val y = center.y + sin(leaf.angleRad) * dist + radius * 1.1f * lt * lt
+            val y = center.y + sin(leaf.angleRad) * dist + radius * 0.55f * lt * lt
             val fade = if (lt < 0.5f) 1f else 1f - (lt - 0.5f) * 2f
             // Размер вектора всегда один, разница в масштабе - матрицей: вектор растеризуется
             // под запрошенный размер, и меняющиеся стороны перестраивали кэш каждый кадр.
@@ -194,8 +169,7 @@ internal fun AutumnLeafBurst(
                 with(painter) {
                     draw(
                         size = leafSize,
-                        alpha = fade.coerceIn(0f, 1f) * 0.9f,
-                        colorFilter = ColorFilter.tint(colors[leaf.colorIndex % colors.size])
+                        alpha = fade.coerceIn(0f, 1f) * 0.9f
                     )
                 }
             }

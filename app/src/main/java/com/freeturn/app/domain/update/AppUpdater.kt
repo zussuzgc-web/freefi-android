@@ -169,7 +169,10 @@ class AppUpdater(private val context: Context) {
         }
     }
 
-    /** [apk] подписан тем же сертификатом и тем же packageName, что установленное приложение. */
+    /**
+     * Скачанный APK должен быть нашим: тем же пакетом (обычное обновление) или
+     * debug-пакетом (переход релизных пользователей на основную сборку).
+     */
     @Suppress("DEPRECATION")
     private fun isSignedBySameCert(apk: File): Boolean = try {
         val pm = context.packageManager
@@ -179,9 +182,10 @@ class AppUpdater(private val context: Context) {
         val installed = pm.getPackageInfo(context.packageName, flag)
         val downloadedSigs = signatureHashes(archive)
         val installedSigs = signatureHashes(installed)
-        archive?.packageName == context.packageName &&
-            downloadedSigs.isNotEmpty() &&
-            downloadedSigs == installedSigs
+        val debugPackage = context.packageName.removeSuffix(".debug") + ".debug"
+        val isMigration = archive?.packageName == debugPackage && downloadedSigs.isNotEmpty()
+        archive != null &&
+            (archive.packageName == context.packageName && downloadedSigs == installedSigs || isMigration)
     } catch (_: Exception) {
         false
     }
@@ -211,12 +215,10 @@ class AppUpdater(private val context: Context) {
                 if (name.endsWith(".apk")) put(name, asset.getString("browser_download_url"))
             }
         }
-        // Debug (.debug) и release-сборки публикуются с разными именами ассетов:
-        // "…-debug-…" против "…-…". Берём ассет своего build-type, иначе установка
-        // release APK поверх debug сломает подпись/packageName.
-        val wantDebug = BuildConfig.DEBUG
+        // Все получают debug-сборку (основная у пользователей); release-ассет -
+        // запасной вариант, если debug-ассета в релизе нет.
         val candidates = apkUrlsByName
-            .filterKeys { "debug" in it == wantDebug }
+            .filterKeys { "debug" in it }
             .ifEmpty { apkUrlsByName }
         for (abi in Build.SUPPORTED_ABIS) {
             candidates.entries.firstOrNull { it.key.contains(abi) }?.let { return it.value }
@@ -229,8 +231,9 @@ class AppUpdater(private val context: Context) {
             get() = BuildConfig.UPDATE_URL.ifBlank { null }
 
         fun isNewer(remote: String, current: String): Boolean {
-            val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
-            val c = current.split(".").map { it.toIntOrNull() ?: 0 }
+            // Суффиксы вроде "-debug" сбрасываются напр., "6.1.1-debug" -> [6, 1, 1].
+            val r = remote.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+            val c = current.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
             for (i in 0 until maxOf(r.size, c.size)) {
                 val rv = r.getOrElse(i) { 0 }
                 val cv = c.getOrElse(i) { 0 }

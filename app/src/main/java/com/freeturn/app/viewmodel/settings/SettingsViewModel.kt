@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freeturn.app.data.AppPreferences
+import com.freeturn.app.data.UpdateDismissal
 import com.freeturn.app.data.backup.BackupCrypto
 import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.KcpProfile
@@ -16,6 +17,8 @@ import com.freeturn.app.data.server.ServerOpts
 import com.freeturn.app.data.server.ServersSnapshot
 import com.freeturn.app.domain.backup.BackupManager
 import com.freeturn.app.domain.update.AppUpdater
+import com.freeturn.app.domain.notice.AppNotice
+import com.freeturn.app.domain.notice.NoticeRepository
 import com.freeturn.app.domain.proxy.ProxyServiceLauncher
 import com.freeturn.app.domain.proxy.ProxyOrchestrator
 import com.freeturn.app.domain.server.ServerSetupRepository
@@ -23,6 +26,8 @@ import com.freeturn.app.domain.ssh.SshRepository
 import com.freeturn.app.domain.share.MySubscription
 import com.freeturn.app.domain.share.ShareRepository
 import com.freeturn.app.domain.share.SubscriptionSyncer
+import com.freeturn.app.domain.wallpaper.WallpaperFit
+import com.freeturn.app.domain.wallpaper.WallpaperStore
 import com.freeturn.app.viewmodel.uiError
 import com.freeturn.app.domain.UpdateState
 import com.freeturn.app.domain.proxy.ProxyStore
@@ -43,6 +48,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -64,6 +70,7 @@ class SettingsViewModel(
     private val sshRepository: SshRepository,
     private val serverSetup: ServerSetupRepository,
     private val appUpdater: AppUpdater,
+    private val noticeRepository: NoticeRepository,
     private val orchestrator: ProxyOrchestrator,
     private val backupManager: BackupManager,
     private val shareRepo: ShareRepository,
@@ -72,6 +79,28 @@ class SettingsViewModel(
 ) : ViewModel() {
 
     private val appContext = context.applicationContext
+
+    /**
+     * Пункт «Чат поддержки» появляется после первого успешного входа в админку
+     * (флаг chat_visible персистентный - после logout пункт остаётся) и требует
+     * хоть один сервер с SSH: консоль ходит по SSH-командам.
+     */
+    fun isAdminChatVisible(snapshot: ServersSnapshot): Boolean {
+        val adminPrefs = appContext.getSharedPreferences("admin_prefs", Context.MODE_PRIVATE)
+        if (!adminPrefs.getBoolean("chat_visible", false) &&
+            !adminPrefs.getBoolean("logged_in", false)
+        ) return false
+        return snapshot.list.any { it.ssh.ip.isNotBlank() }
+    }
+
+    /** Глобальное объявление сервера (баннер на главном экране). */
+    val appNotice: StateFlow<AppNotice?> = noticeRepository.notice
+
+    /** Перечитать объявление (при каждом входе в приложение). */
+    fun refreshNotice() = viewModelScope.launch { noticeRepository.refresh() }
+
+    /** Пользователь скрыл объявление. */
+    fun dismissNotice() = viewModelScope.launch { noticeRepository.dismiss() }
 
     val clientConfig: StateFlow<ClientConfig> = prefs.clientConfigFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ClientConfig())
@@ -143,6 +172,10 @@ class SettingsViewModel(
     val suppressUpdatePrompt: StateFlow<Boolean> = prefs.suppressUpdatePromptFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    // Отложенная пользователем плашка обновления (версия + время отложения).
+    val updateDismissal: StateFlow<UpdateDismissal?> = prefs.updateDismissalFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     val suppressTgPrompt: StateFlow<Boolean> = prefs.suppressTgPromptFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
@@ -154,6 +187,96 @@ class SettingsViewModel(
 
     val seasonalDecor: StateFlow<Boolean> = prefs.seasonalDecorFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** Затемнение поверх фона (вкл = читаемый текст поверх, выкл = чистое фото/GIF). */
+    val homeWallpaperScrim: StateFlow<Boolean> = prefs.homeWallpaperScrimFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** Светлая вуаль поверх фона (для тёмных фото/GIF). */
+    val homeWallpaperLight: StateFlow<Boolean> = prefs.homeWallpaperLightFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /** Размытие фона (API 31+). */
+    val homeWallpaperBlur: StateFlow<Boolean> = prefs.homeWallpaperBlurFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun setHomeWallpaperScrim(enabled: Boolean) {
+        viewModelScope.launch { prefs.setHomeWallpaperScrim(enabled) }
+    }
+
+    fun setHomeWallpaperLight(enabled: Boolean) {
+        viewModelScope.launch { prefs.setHomeWallpaperLight(enabled) }
+    }
+
+    fun setHomeWallpaperBlur(enabled: Boolean) {
+        viewModelScope.launch { prefs.setHomeWallpaperBlur(enabled) }
+    }
+
+    val wallpaperRandom: StateFlow<Boolean> = prefs.wallpaperRandomFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /**
+     * Поколение случайного фона: растёт после записи нового random_* файла.
+     * Запись асинхронная - без этого триггера Compose о новом файле не узнаёт.
+     */
+    private val _wallpaperVersion = MutableStateFlow(0)
+    val wallpaperVersion: StateFlow<Int> = _wallpaperVersion.asStateFlow()
+
+    private var randomizeJob: Job? = null
+
+    /** Выбрать случайный файл из папки и обновить random_bg. */
+    fun randomizeWallpaper(context: Context, onDone: (Boolean) -> Unit = {}) {
+        // Быстрые reconnects подряд: гасим прошлую запись, чтобы чистка старых
+        // random_* в ней не удалила файл, который пишет новая.
+        randomizeJob?.cancel()
+        randomizeJob = viewModelScope.launch {
+            // Папку берём из DataStore напрямую: stateIn-поток подписан только
+            // на экране настроек, после рестарта процесса там ещё null.
+            val folder = prefs.wallpaperRandomFolderFlow.first()
+                ?: return@launch onDone(false)
+            val ok = WallpaperStore.setRandomFromFolder(context, android.net.Uri.parse(folder))
+            if (ok) _wallpaperVersion.value += 1
+            onDone(ok)
+        }
+    }
+
+    val wallpaperRandomFolder: StateFlow<String?> = prefs.wallpaperRandomFolderFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val wallpaperFit: StateFlow<WallpaperFit> = prefs.wallpaperFitFlow
+        .map { WallpaperFit.fromId(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WallpaperFit.CROP)
+
+    fun setWallpaperFit(fit: WallpaperFit) {
+        viewModelScope.launch { prefs.setWallpaperFit(fit.id) }
+    }
+
+    val wallpaperVideoSound: StateFlow<Boolean> = prefs.wallpaperVideoSoundFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun setWallpaperVideoSound(enabled: Boolean) {
+        viewModelScope.launch { prefs.setWallpaperVideoSound(enabled) }
+    }
+
+    fun setWallpaperRandom(enabled: Boolean) {
+        viewModelScope.launch { prefs.setWallpaperRandom(enabled) }
+    }
+
+    fun setWallpaperRandomFolder(uri: String?) {
+        viewModelScope.launch { prefs.setWallpaperRandomFolder(uri) }
+    }
+
+    /** Сохранить выбранный файл обоев в слот (выключенный/включённый VPN). */
+    fun setHomeWallpaperFrom(context: Context, uri: Uri, vpnActive: Boolean, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            onDone(WallpaperStore.set(context, uri, vpnActive))
+        }
+    }
+
+    /** Убрать обои. */
+    fun clearHomeWallpaper(context: Context) {
+        WallpaperStore.clearAll(context)
+    }
 
     val hotspotProxyEnabled: StateFlow<Boolean> = prefs.hotspotProxyEnabledFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -317,10 +440,6 @@ class SettingsViewModel(
 
     fun renameServer(id: String, name: String) {
         viewModelScope.launch { prefs.renameServer(id, name) }
-    }
-
-    fun cloneServer(id: String, onCloned: (String) -> Unit) {
-        viewModelScope.launch { prefs.cloneServer(id)?.let(onCloned) }
     }
 
     fun applyServer(id: String) {
@@ -502,8 +621,18 @@ class SettingsViewModel(
         viewModelScope.launch { appUpdater.checkForUpdate(silent = false) }
     }
 
+    /** Тихая перепроверка обновления (каждый вход в приложение). */
+    fun recheckUpdateSilently() {
+        viewModelScope.launch { appUpdater.checkForUpdate(silent = true) }
+    }
+
     fun downloadUpdate() {
         viewModelScope.launch { appUpdater.downloadUpdate() }
+    }
+
+    /** Пользователь отложил плашку обновления - запоминаем, чтобы 6 часов не показывать. */
+    fun snoozeUpdatePrompt(version: String) {
+        viewModelScope.launch { prefs.snoozeUpdatePrompt(version) }
     }
 
     fun installUpdate() {

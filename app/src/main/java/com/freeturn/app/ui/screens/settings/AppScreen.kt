@@ -43,12 +43,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.HapticUtil
+import com.freeturn.app.domain.wallpaper.WallpaperFit
+import com.freeturn.app.domain.wallpaper.WallpaperStore
 import com.freeturn.app.ui.components.AccentColorPicker
 import com.freeturn.app.ui.components.SectionLabel
 import com.freeturn.app.ui.components.SettingsBackButton
@@ -76,11 +80,48 @@ fun AppScreen(
     val backgroundColor by settingsViewModel.backgroundColor.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
+    // Пользовательский фон главного экрана: включается автоматически, когда есть активные слоты.
+    val wallpaperScrim by settingsViewModel.homeWallpaperScrim.collectAsStateWithLifecycle()
+    val wallpaperLight by settingsViewModel.homeWallpaperLight.collectAsStateWithLifecycle()
+    val wallpaperBlur by settingsViewModel.homeWallpaperBlur.collectAsStateWithLifecycle()
+    var wallpaperGeneration by remember { mutableIntStateOf(0) }
+    var wallpaperDialog by remember { mutableStateOf(false) }
+    // Какой слот колдуем при выборе файла: true = включённый VPN.
+    var wallpaperActiveSlot by remember { mutableStateOf(false) }
+    val wallpaperRandom by settingsViewModel.wallpaperRandom.collectAsStateWithLifecycle()
+    val wallpaperRandomFolder by settingsViewModel.wallpaperRandomFolder.collectAsStateWithLifecycle()
+    val wallpaperFit by settingsViewModel.wallpaperFit.collectAsStateWithLifecycle()
+    val wallpaperVideoSound by settingsViewModel.wallpaperVideoSound.collectAsStateWithLifecycle()
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        // Картинка ИЛИ видео: SAF-селектор с обоими типами (PickVisualMedia
+        // умеет либо одно, либо другое).
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            settingsViewModel.setHomeWallpaperFrom(context, uri, wallpaperActiveSlot) {
+                wallpaperGeneration++
+            }
+        }
+        wallpaperDialog = true
+    }
+    val wallpaperFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            settingsViewModel.setWallpaperRandomFolder(uri.toString())
+            wallpaperGeneration++
+        }
+        wallpaperDialog = true
+    }
     var colorTarget by remember { mutableStateOf<ColorTarget?>(null) }
 
     // Р”РµР»РµРЅРёРµ В«РРЅС‚РµСЂС„РµР№СЃВ»: СЃС‚СЂРѕРєРё СЃРІРѕРёС… С†РІРµС‚РѕРІ РїРѕСЏРІР»СЏСЋС‚СЃСЏ С‚РѕР»СЊРєРѕ РїСЂРё РІС‹РєР»СЋС‡РµРЅРЅРѕР№
     // РґРёРЅР°РјРёС‡РµСЃРєРѕР№ С‚РµРјРµ, РѕСЃС‚Р°Р»СЊРЅС‹Рµ СЃС‚СЂРѕРєРё Р¶РёРІСѓС‚ РІСЃРµРіРґР°.
-    val interfaceCount = if (dynamicTheme) 3 else 5
+    val interfaceCount = if (dynamicTheme) 4 else 6
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -162,6 +203,17 @@ fun AppScreen(
                             onCheckedChange = { settingsViewModel.setSeasonalDecor(it) }
                         )
                     }
+                    SettingsGroupItem(interfaceCount - 1, interfaceCount) {
+                        WallpaperRow(
+                            set = wallpaperGeneration.let {
+                                WallpaperStore.exists(context, false) || WallpaperStore.exists(context, true)
+                            },
+                            onClick = {
+                                HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
+                                wallpaperDialog = true
+                            }
+                        )
+                    }
                 }
 
                 SectionLabel(stringResource(R.string.app_section_connection))
@@ -182,6 +234,104 @@ fun AppScreen(
 
             }
         }
+    }
+
+    if (wallpaperDialog) {
+        AlertDialog(
+            onDismissRequest = { wallpaperDialog = false },
+            title = { Text(stringResource(R.string.wallpaper_title)) },
+            text = {
+                // Секций много (слоты, случайный режим, отображение, вуали) -
+                // содержимое может не влезать в экран: включаем прокрутку, иначе
+                // нижние строки наезжают одна на другую.
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Spacing.md),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text(stringResource(R.string.wallpaper_hint))
+
+                    // Два слота: выключенный и включённый VPN.
+                    WallpaperSlotRow(
+                        label = stringResource(R.string.wallpaper_slot_off),
+                        set = wallpaperGeneration.let { WallpaperStore.exists(context, false) }
+                    ) {
+                        wallpaperActiveSlot = false
+                        wallpaperPicker.launch(arrayOf("image/*", "video/*"))
+                    }
+                    WallpaperSlotRow(
+                        label = stringResource(R.string.wallpaper_slot_on),
+                        set = wallpaperGeneration.let { WallpaperStore.exists(context, true) }
+                    ) {
+                        wallpaperActiveSlot = true
+                        wallpaperPicker.launch(arrayOf("image/*", "video/*"))
+                    }
+
+                    // Случайный фон: при каждом вкл/выкл VPN - новое фото/GIF из папки.
+                    SwitchRowWallpaper(
+                        label = stringResource(R.string.wallpaper_random),
+                        checked = wallpaperRandom,
+                        onChange = { settingsViewModel.setWallpaperRandom(it) }
+                    )
+                    WallpaperSlotRow(
+                        label = stringResource(R.string.wallpaper_folder_pick),
+                        set = wallpaperRandomFolder != null
+                    ) {
+                        wallpaperFolderPicker.launch(null)
+                    }
+
+                    // Опции отображения.
+                    Text(
+                        stringResource(R.string.wallpaper_fit_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    WallpaperFitRow(
+                        label = stringResource(R.string.wallpaper_fit_stretch),
+                        selected = wallpaperFit == WallpaperFit.STRETCH
+                    ) { settingsViewModel.setWallpaperFit(WallpaperFit.STRETCH) }
+                    WallpaperFitRow(
+                        label = stringResource(R.string.wallpaper_fit_crop),
+                        selected = wallpaperFit == WallpaperFit.CROP
+                    ) { settingsViewModel.setWallpaperFit(WallpaperFit.CROP) }
+                    WallpaperFitRow(
+                        label = stringResource(R.string.wallpaper_fit_contain),
+                        selected = wallpaperFit == WallpaperFit.CONTAIN
+                    ) { settingsViewModel.setWallpaperFit(WallpaperFit.CONTAIN) }
+                    SwitchRowWallpaper(
+                        label = stringResource(R.string.wallpaper_scrim),
+                        checked = wallpaperScrim,
+                        onChange = { settingsViewModel.setHomeWallpaperScrim(it) }
+                    )
+                    SwitchRowWallpaper(
+                        label = stringResource(R.string.wallpaper_light),
+                        checked = wallpaperLight,
+                        onChange = { settingsViewModel.setHomeWallpaperLight(it) }
+                    )
+                    SwitchRowWallpaper(
+                        label = stringResource(R.string.wallpaper_video_sound),
+                        checked = wallpaperVideoSound,
+                        onChange = { settingsViewModel.setWallpaperVideoSound(it) }
+                    )
+                    SwitchRowWallpaper(
+                        label = stringResource(R.string.wallpaper_blur),
+                        checked = wallpaperBlur,
+                        onChange = { settingsViewModel.setHomeWallpaperBlur(it) }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    settingsViewModel.clearHomeWallpaper(context)
+                    wallpaperGeneration++
+                    wallpaperDialog = false
+                }) { Text(stringResource(R.string.wallpaper_clear_all)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { wallpaperDialog = false }) {
+                    Text(stringResource(R.string.accent_color_cancel))
+                }
+            }
+        )
     }
 
     colorTarget?.let { target ->
@@ -350,3 +500,93 @@ internal fun backupEventMessage(context: Context, event: BackupEvent): String =
             RestoreFailReason.IO -> context.getString(R.string.backup_restore_fail)
         }
     }
+
+/**
+ * Строка «Фон главного экрана»: 4 слота (вкл/выкл VPN × день/ночь).
+ * Файлы живут в private-catalog (WallpaperStore).
+ */
+@Composable
+private fun WallpaperRow(
+    set: Boolean,
+    onClick: () -> Unit
+) {
+    SettingsEntryRow(
+        iconRes = R.drawable.palette_24px,
+        title = stringResource(R.string.wallpaper_title),
+        subtitle = if (set) {
+            stringResource(R.string.wallpaper_set)
+        } else {
+            stringResource(R.string.wallpaper_off)
+        },
+        iconContainer = if (set) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer
+        },
+        iconTint = if (set) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        },
+        onClick = onClick
+    )
+}
+
+/** Строка слота обоев: название + «выбран»/пусто, клик открывает пикер. */
+@Composable
+private fun WallpaperSlotRow(
+    label: String,
+    set: Boolean,
+    onPick: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                if (set) stringResource(R.string.wallpaper_set)
+                else stringResource(R.string.wallpaper_slot_empty),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (set) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        TextButton(onClick = onPick) { Text(stringResource(R.string.wallpaper_pick)) }
+    }
+}
+
+/** Строка - выбор режима вписывания фона (радио-кнопка). */
+@Composable
+private fun WallpaperFitRow(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        androidx.compose.material3.RadioButton(selected = selected, onClick = onSelect)
+    }
+}
+
+/** Строка с переключателем внутри диалога обоев. */
+@Composable
+private fun SwitchRowWallpaper(
+    label: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChange)
+    }
+}

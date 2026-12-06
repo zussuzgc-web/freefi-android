@@ -20,9 +20,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
@@ -33,6 +37,8 @@ import com.freeturn.app.ui.components.SettingsEntryRow
 import com.freeturn.app.ui.components.SettingsGroup
 import com.freeturn.app.ui.components.SettingsGroupItem
 import com.freeturn.app.ui.components.SettingsSwitchRow
+import com.freeturn.app.ui.components.SupportChoiceDialog
+import com.freeturn.app.ui.components.TELEGRAM_SUPPORT_URL
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import com.freeturn.app.ui.theme.Spacing
 
@@ -40,10 +46,18 @@ import com.freeturn.app.ui.theme.Spacing
 @Composable
 fun SettingsScreen(
     onOpenServers: () -> Unit,
+    onOpenMyLinks: () -> Unit,
     onOpenApp: () -> Unit,
     onOpenAdvanced: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenAbout: () -> Unit,
+    showAdminChat: Boolean = false,
+    supportUnread: Boolean = false,
+    adminUnread: Boolean = false,
+    onOpenSupport: () -> Unit = {},
+    onOpenAdminChat: () -> Unit = {}
 ) {
+    val uriHandler = LocalUriHandler.current
+    var showSupportChoice by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -71,7 +85,9 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(Spacing.lg)
             ) {
                 SettingsGroup {
-                    SettingsGroupItem(0, 4) {
+                    // «Чат поддержки» - опция админа: не логин или нет серверов с SSH -> нет пункта.
+                    val count = if (showAdminChat) 7 else 6
+                    SettingsGroupItem(0, count) {
                         SettingsEntryRow(
                             iconRes = R.drawable.database_24px,
                             title = stringResource(R.string.settings_servers),
@@ -79,7 +95,15 @@ fun SettingsScreen(
                             onClick = onOpenServers
                         )
                     }
-                    SettingsGroupItem(1, 4) {
+                    SettingsGroupItem(1, count) {
+                        SettingsEntryRow(
+                            iconRes = R.drawable.link_24px,
+                            title = stringResource(R.string.settings_mylinks),
+                            subtitle = stringResource(R.string.settings_mylinks_desc),
+                            onClick = onOpenMyLinks
+                        )
+                    }
+                    SettingsGroupItem(2, count) {
                         SettingsEntryRow(
                             iconRes = R.drawable.mobile_24px,
                             title = stringResource(R.string.settings_app),
@@ -87,7 +111,7 @@ fun SettingsScreen(
                             onClick = onOpenApp
                         )
                     }
-                    SettingsGroupItem(2, 4) {
+                    SettingsGroupItem(3, count) {
                         SettingsEntryRow(
                             iconRes = R.drawable.tune_24px,
                             title = stringResource(R.string.settings_advanced),
@@ -95,7 +119,27 @@ fun SettingsScreen(
                             onClick = onOpenAdvanced
                         )
                     }
-                    SettingsGroupItem(3, 4) {
+                    SettingsGroupItem(4, count) {
+                        SettingsEntryRow(
+                            iconRes = R.drawable.chat_24px,
+                            title = stringResource(R.string.settings_support),
+                            subtitle = stringResource(R.string.settings_support_desc),
+                            showBadge = supportUnread,
+                            onClick = { showSupportChoice = true }
+                        )
+                    }
+                    if (showAdminChat) {
+                        SettingsGroupItem(5, count) {
+                            SettingsEntryRow(
+                                iconRes = R.drawable.chat_24px,
+                                title = stringResource(R.string.settings_admin_chat),
+                                subtitle = stringResource(R.string.settings_admin_chat_desc),
+                                showBadge = adminUnread,
+                                onClick = onOpenAdminChat
+                            )
+                        }
+                    }
+                    SettingsGroupItem(count - 1, count) {
                         SettingsEntryRow(
                             iconRes = R.drawable.info_24px,
                             title = stringResource(R.string.settings_about),
@@ -106,6 +150,22 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showSupportChoice) {
+        SupportChoiceDialog(
+            onDismiss = { showSupportChoice = false },
+            onTelegram = {
+                showSupportChoice = false
+                uriHandler.openUri(TELEGRAM_SUPPORT_URL)
+            },
+            onInApp = {
+                showSupportChoice = false
+                onOpenSupport()
+            },
+            title = stringResource(R.string.support_title),
+            description = stringResource(R.string.support_choice_text)
+        )
     }
 }
 

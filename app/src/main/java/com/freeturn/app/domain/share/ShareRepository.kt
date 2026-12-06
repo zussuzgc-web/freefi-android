@@ -3,10 +3,19 @@ package com.freeturn.app.domain.share
 import android.content.Context
 import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.data.control.AdminLoadData
+import com.freeturn.app.data.control.ControlJson
+import com.freeturn.app.data.control.NoticeData
+import com.freeturn.app.data.control.NoticeGetData
 import com.freeturn.app.data.control.PeerAddData
 import com.freeturn.app.data.control.PeerConfData
 import com.freeturn.app.data.control.ShareInfoData
 import com.freeturn.app.data.control.ShareListData
+import com.freeturn.app.data.control.SupportChatMessageDto
+import com.freeturn.app.data.control.SupportChatDto
+import com.freeturn.app.data.control.SupportChatSummaryDto
+import com.freeturn.app.data.control.SupportDeleteData
+import com.freeturn.app.data.control.SupportListData
+import com.freeturn.app.data.control.SupportReadData
 import com.freeturn.app.data.control.decodeBase64
 import com.freeturn.app.data.share.ShareInfo
 import com.freeturn.app.data.share.SharedClient
@@ -32,6 +41,22 @@ data class MySubscription(
     val online: Boolean = false
 )
 
+/** Сводка чата поддержки одного пользователя (консоль админа). */
+data class SupportChatSummary(
+    val installId: String,
+    val cid: String,
+    /** Epoch-секунды создания чата. */
+    val created: Long,
+    /** Epoch-секунды последнего сообщения. */
+    val updated: Long,
+    /** Кол-во сообщений в чате. */
+    val n: Int,
+    /** Кто написал последнее ("user"/"admin"): кружок непрочитанного админа. */
+    val lastFrom: String = "",
+    /** Текст последнего сообщения (превью в списке). */
+    val lastText: String = ""
+)
+
 class ShareRepository(context: Context, ssh: SSHManager) {
 
     private val control = ServerControl(context, ssh)
@@ -45,8 +70,11 @@ class ShareRepository(context: Context, ssh: SSHManager) {
         const val ONLINE_WINDOW_SECONDS = 180L
     }
 
-    suspend fun shareInfo(cfg: SshConfig): Result<ShareInfo> =
-        control.run(cfg, ServerCommand.ShareInfo)
+    suspend fun shareInfo(
+        cfg: SshConfig,
+        via: SshConfig? = null
+    ): Result<ShareInfo> =
+        control.run(cfg, ServerCommand.ShareInfo, via)
             .requireData<ShareInfoData>()
             .map { ShareInfo(it.mode, it.obfProfile, it.obfKey, it.wgBackend, it.statusPort) }
 
@@ -55,9 +83,10 @@ class ShareRepository(context: Context, ssh: SSHManager) {
         name: String,
         endpoint: String,
         clientId: String,
-        expireAtUnix: Long = 0L
+        expireAtUnix: Long = 0L,
+        via: SshConfig? = null
     ): Result<NewPeer> =
-        control.run(cfg, ServerCommand.PeerAdd(nameB64(name), endpoint, clientId, expireAtUnix))
+        control.run(cfg, ServerCommand.PeerAdd(nameB64(name), endpoint, clientId, expireAtUnix), via)
             .requireData<PeerAddData>()
             .mapCatching { d ->
                 val conf = decodeBase64(d.clientConfB64)
@@ -67,8 +96,12 @@ class ShareRepository(context: Context, ssh: SSHManager) {
                 NewPeer(d.peer.pub, d.peer.ip, conf)
             }
 
-    suspend fun listShared(cfg: SshConfig): Result<Pair<List<WgPeer>, List<SharedClient>>> =
-        control.run(cfg, ServerCommand.ShareList)
+    suspend fun listShared(
+        cfg: SshConfig,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<Pair<List<WgPeer>, List<SharedClient>>> =
+        control.run(cfg, ServerCommand.ShareList, via, execTimeoutMs)
             .requireData<ShareListData>()
             .map { WgPeerParser.from(it) to SharedClientParser.from(it) }
 
@@ -120,9 +153,10 @@ class ShareRepository(context: Context, ssh: SSHManager) {
         cfg: SshConfig,
         name: String,
         clientId: String,
-        expireAtUnix: Long = 0L
+        expireAtUnix: Long = 0L,
+        via: SshConfig? = null
     ): Result<Unit> =
-        control.run(cfg, ServerCommand.ClientAdd(nameB64(name), clientId, expireAtUnix)).asUnit()
+        control.run(cfg, ServerCommand.ClientAdd(nameB64(name), clientId, expireAtUnix), via).asUnit()
 
     suspend fun removeClient(cfg: SshConfig, clientId: String): Result<Unit> =
         control.run(cfg, ServerCommand.ClientRemove(clientId)).asUnit()
@@ -157,14 +191,114 @@ class ShareRepository(context: Context, ssh: SSHManager) {
         control.run(cfg, ServerCommand.AdminSave(adminB64(clientsJson))).asUnit()
 
     /** Тянет зеркало списка клиентов с сервера; null = файла нет / не читается. */
-    suspend fun adminLoad(cfg: SshConfig): Result<String?> =
-        control.run(cfg, ServerCommand.AdminLoad)
+    suspend fun adminLoad(
+        cfg: SshConfig,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<String?> =
+        control.run(cfg, ServerCommand.AdminLoad, via, execTimeoutMs)
             .requireData<AdminLoadData>()
             .map { decodeBase64(it.adminClientsB64) }
 
     /** Пишет локальную копию control.sh на сервер (для systemd timer). */
     suspend fun deployControlScript(cfg: SshConfig): Result<Unit> =
         control.deployControlScript(cfg).asUnit()
+
+    /** Показать баннер-объявление всем пользователям приложения на сервере. */
+    suspend fun noticeSet(cfg: SshConfig, text: String): Result<Unit> =
+        control.run(cfg, ServerCommand.NoticeSet(textB64(text))).asUnit()
+
+    /** Снять объявление (файл удаляется, GET /notice вернёт enabled=false). */
+    suspend fun noticeOff(cfg: SshConfig): Result<Unit> =
+        control.run(cfg, ServerCommand.NoticeOff).asUnit()
+
+    /** Прочитать текущее объявление; null = не задано. */
+    suspend fun noticeGet(cfg: SshConfig): Result<NoticeData?> =
+        control.run(cfg, ServerCommand.NoticeGet)
+            .requireData<NoticeGetData>()
+            .map { it.notice }
+
+    /** Сводки чатов поддержки сервера (support-list). */
+    suspend fun supportList(
+        cfg: SshConfig,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<List<SupportChatSummary>> =
+        control.run(cfg, ServerCommand.SupportList, via, execTimeoutMs)
+            .requireData<SupportListData>()
+            .mapCatching { d ->
+                val raw = decodeBase64(d.chatsB64) ?: return@mapCatching emptyList()
+                ControlJson.json.decodeFromString<List<SupportChatSummaryDto>>(raw)
+                    .map {
+                        SupportChatSummary(
+                            installId = it.installId,
+                            cid = it.cid,
+                            created = it.created,
+                            updated = it.updated,
+                            n = it.n,
+                            lastFrom = it.lastFrom,
+                            lastText = decodeBase64(it.last_text) ?: ""
+                        )
+                    }
+            }
+
+    /**
+     * История чата пользователя (support-read). Пустой список - чата ещё нет;
+     * [SupportChatMessageDto] отличий от [SupportMessage] нет, кроме сериализации.
+     */
+    suspend fun supportRead(
+        cfg: SshConfig,
+        installId: String,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<List<SupportMessage>> =
+        control.run(cfg, ServerCommand.SupportRead(installId), via, execTimeoutMs)
+            .requireData<SupportReadData>()
+            .mapCatching { d ->
+                // support-read отдаёт ВЕСЬ файл чата: {"install_id",..,"messages":[..]} -
+                // разбираем объект и достаём messages, а не список целиком.
+                val raw = decodeBase64(d.chatB64) ?: return@mapCatching emptyList()
+                ControlJson.json.decodeFromString<SupportChatDto>(raw).messages
+                    .map { m ->
+                        SupportMessage(
+                            t = m.t,
+                            from = m.from,
+                            text = m.text,
+                            attachment = m.attachment?.let { a ->
+                                SupportAttachment(a.id, a.name, a.mime, a.size)
+                            }
+                        )
+                    }
+            }
+
+    /** Ответ админа в чат поддержки (support-reply). */
+    suspend fun supportReply(
+        cfg: SshConfig,
+        installId: String,
+        text: String,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<Unit> =
+        control.run(
+            cfg,
+            ServerCommand.SupportReply(installId, textB64(text)),
+            via,
+            execTimeoutMs
+        ).asUnit()
+
+    /** Удалить историю чата пользователя; true = файл на сервере существовал и удалён. */
+    suspend fun supportDelete(
+        cfg: SshConfig,
+        installId: String,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<Boolean> =
+        control.run(cfg, ServerCommand.SupportDelete(installId), via, execTimeoutMs)
+            .requireData<SupportDeleteData>()
+            .map { it.removed }
+
+    private fun textB64(text: String): String = Base64.getEncoder()
+        .encodeToString(text.toByteArray(Charsets.UTF_8))
 
     // До 64 символов: влезает в b64-лимит скрипта и не раздувает маркер в conf.
     private fun nameB64(name: String): String = Base64.getEncoder()

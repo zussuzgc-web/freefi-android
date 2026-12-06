@@ -1,8 +1,11 @@
 package com.freeturn.app
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
+import android.app.Application.ActivityLifecycleCallbacks
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import com.freeturn.app.data.AppPreferences
 import com.freeturn.app.di.appModule
@@ -10,6 +13,9 @@ import com.freeturn.app.domain.proxy.LogFile
 import com.freeturn.app.domain.proxy.LogLevel
 import com.freeturn.app.domain.proxy.ProxyEngine
 import com.freeturn.app.domain.proxy.ProxyStore
+import com.freeturn.app.domain.support.AdminUnreadTracker
+import com.freeturn.app.domain.support.AppForeground
+import com.freeturn.app.domain.support.SupportUnreadTracker
 import com.freeturn.app.service.ProxyNotifier
 import com.freeturn.app.service.ProxyWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +42,27 @@ class App : Application() {
     private val engine: ProxyEngine by inject()
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    /** «Приложение на экране» для фоновых поллеров (см. [AppForeground]). */
+    private val foregroundCallbacks = object : ActivityLifecycleCallbacks {
+        private var started = 0
+        override fun onActivityStarted(activity: Activity) {
+            if (started++ == 0) AppForeground.onActivityStarted()
+        }
+
+        override fun onActivityStopped(activity: Activity) {
+            if (--started <= 0) {
+                started = 0
+                AppForeground.onActivityStopped()
+            }
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Раньше всего: крэш до лога может никак себя не показать - тогда его нечем разбирать.
@@ -48,12 +75,21 @@ class App : Application() {
         }
         // До первой строки: файловый лог - единственное, что переживает перезапуск.
         ProxyStore.attachFile(LogFile(File(filesDir, "logs")))
+        // Статистика живёт в файлах files/stats: инициализация нужна уже до старта
+        // VPN - иначе после перезапуска процесса (при выключенном VPN) экран показывает 0.
+        com.freeturn.app.domain.stats.StatsStore.init(this)
         // Строка в середине лога сессии = процесс убивали и подняли заново; без неё
         // sticky-рестарт неотличим от обычной работы.
         ProxyStore.log("Процесс запущен")
         // Раз за процесс: в onCreate сервиса эти транзакции доставались главному потоку
         // ровно на нажатии кнопки.
         ProxyNotifier.createChannels(this)
+        // Кружки непрочитанных (пользователь + админ) и оповещение об ответе админа.
+        val supportTracker: SupportUnreadTracker by inject()
+        supportTracker.start()
+        val adminTracker: AdminUnreadTracker by inject()
+        adminTracker.start()
+        registerActivityLifecycleCallbacks(foregroundCallbacks)
         reportPreviousExit()
         warmUpCore()
         observeWidgetState()

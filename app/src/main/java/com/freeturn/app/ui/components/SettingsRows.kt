@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
@@ -145,6 +146,7 @@ fun SettingsEntryRow(
     iconContainer: Color = MaterialTheme.colorScheme.secondaryContainer,
     iconTint: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     titleColorOverride: Color = Color.Unspecified,
+    showBadge: Boolean = false,
     onClick: () -> Unit
 ) {
     val titleColor = if (titleColorOverride != Color.Unspecified) titleColorOverride
@@ -160,7 +162,18 @@ fun SettingsEntryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.lg)
     ) {
-        SettingsRowIcon(iconRes, enabled = enabled, container = iconContainer, tint = iconTint)
+        Box {
+            SettingsRowIcon(iconRes, enabled = enabled, container = iconContainer, tint = iconTint)
+            if (showBadge) {
+                // Кружок непрочитанного в правом верхнем углу иконки.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(10.dp)
+                        .background(MaterialTheme.colorScheme.error, CircleShape)
+                )
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             if (subtitle != null) {

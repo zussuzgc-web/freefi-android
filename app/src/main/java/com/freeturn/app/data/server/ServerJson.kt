@@ -6,6 +6,7 @@ import com.freeturn.app.data.config.KcpProfile
 import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.config.Provider
 import com.freeturn.app.data.config.ProxyMode
+import com.freeturn.app.data.config.RtcMethod
 import com.freeturn.app.data.config.SplitTunnelMode
 import com.freeturn.app.data.config.SshConfig
 import com.freeturn.app.data.config.TunnelTransport
@@ -78,6 +79,11 @@ internal object ServerJson {
             put("subscriptionExpiresEpoch", p.client.subscriptionExpiresEpoch)
             put("statusPort", p.client.statusPort)
             put("clientId", p.client.clientId)
+            put("rtcMethod", p.client.rtcMethod)
+            put("rtcTransport", p.client.rtcTransport)
+            put("rtcRoom", p.client.rtcRoom)
+            put("rtcKey", p.client.rtcKey)
+            put("rtcToken", p.client.rtcToken)
         })
         put("proxyListen", p.proxyListen)
         put("proxyConnect", p.proxyConnect)
@@ -141,7 +147,12 @@ internal object ServerJson {
                 logsEnabled = cliO.optBoolean("logsEnabled", true),
                 subscriptionExpiresEpoch = cliO.optLong("subscriptionExpiresEpoch", 0L),
                 statusPort = cliO.optInt("statusPort", 0).coerceIn(0, 65535),
-                clientId = cliO.optString("clientId")
+                clientId = cliO.optString("clientId"),
+                rtcMethod = RtcMethod.normalize(cliO.optString("rtcMethod", RtcMethod.VK)),
+                rtcTransport = cliO.optString("rtcTransport", "vp8channel"),
+                rtcRoom = cliO.optString("rtcRoom"),
+                rtcKey = cliO.optString("rtcKey"),
+                rtcToken = cliO.optString("rtcToken")
             ),
             proxyListen = o.optString("proxyListen").ifBlank { "0.0.0.0:56000" },
             proxyConnect = o.optString("proxyConnect").ifBlank { "127.0.0.1:40537" },

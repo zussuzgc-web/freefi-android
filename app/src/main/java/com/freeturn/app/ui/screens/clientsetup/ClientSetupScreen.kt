@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.config.ClientConfig
-import com.freeturn.app.data.config.Provider
+import com.freeturn.app.data.config.RtcMethod
 import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
 import com.freeturn.app.ui.theme.Spacing
@@ -54,7 +54,9 @@ fun ClientSetupScreen(
     serverViewModel: ServerViewModel,
     // null = активный сервер; не-null = конкретный сервер по id (Settings-флоу).
     serverId: String? = null,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    // VK-ссылка не заполнена -> вход в чат поддержки (Настройки -> Поддержка).
+    onOpenSupport: () -> Unit = {}
 ) {
     val snapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
     val activeClient by settingsViewModel.clientConfig.collectAsStateWithLifecycle()
@@ -83,6 +85,10 @@ fun ClientSetupScreen(
     val fieldsKey = serverId ?: snapshot.activeId
     var serverAddress by remember(fieldsKey) { mutableStateOf(saved.serverAddress) }
     var vkLink       by remember(fieldsKey) { mutableStateOf(saved.vkLink) }
+    var rtcMethod    by remember(fieldsKey) { mutableStateOf(saved.rtcMethod) }
+    var rtcRoom      by remember(fieldsKey) { mutableStateOf(saved.rtcRoom) }
+    var rtcKey       by remember(fieldsKey) { mutableStateOf(saved.rtcKey) }
+    var rtcToken     by remember(fieldsKey) { mutableStateOf(saved.rtcToken) }
     var localPort    by remember(fieldsKey) { mutableStateOf(saved.localPort) }
     var magicTurn    by remember(fieldsKey) { mutableStateOf(saved.magicTurn) }
     var customDns    by remember(fieldsKey) { mutableStateOf(saved.customDns) }
@@ -94,6 +100,10 @@ fun ClientSetupScreen(
         if (fieldsDirty) return@LaunchedEffect
         serverAddress = saved.serverAddress
         vkLink = saved.vkLink
+        rtcMethod = saved.rtcMethod
+        rtcRoom = saved.rtcRoom
+        rtcKey = saved.rtcKey
+        rtcToken = saved.rtcToken
         localPort = saved.localPort
         magicTurn = saved.magicTurn
         customDns = saved.customDns
@@ -110,7 +120,8 @@ fun ClientSetupScreen(
 
     // Авто-сохранение с дебаунсом 600 мс.
     LaunchedEffect(
-        fieldsKey, serverAddress, vkLink, localPort, magicTurn, customDns
+        fieldsKey, serverAddress, vkLink, rtcMethod, rtcRoom, rtcKey, rtcToken,
+        localPort, magicTurn, customDns
     ) {
         if (!fieldsDirty) return@LaunchedEffect
         delay(600)
@@ -118,6 +129,10 @@ fun ClientSetupScreen(
             current.copy(
                 serverAddress = serverAddress.trim(),
                 vkLink        = vkLink.trim(),
+                rtcMethod     = rtcMethod,
+                rtcRoom       = rtcRoom.trim(),
+                rtcKey        = rtcKey.trim(),
+                rtcToken      = rtcToken.trim(),
                 localPort     = localPort.trim(),
                 magicTurn     = magicTurn.trim(),
                 customDns     = customDns.trim()
@@ -162,15 +177,28 @@ fun ClientSetupScreen(
                     .padding(horizontal = Spacing.lg, vertical = Spacing.md),
                 verticalArrangement = Arrangement.spacedBy(Spacing.lg)
             ) {
+                RtcMethodCard(
+                    method = rtcMethod,
+                    onMethod = { rtcMethod = it; fieldsDirty = true },
+                    room = rtcRoom,
+                    onRoom = { rtcRoom = it; fieldsDirty = true },
+                    key = rtcKey,
+                    onKey = { rtcKey = it; fieldsDirty = true },
+                    token = rtcToken,
+                    onToken = { rtcToken = it; fieldsDirty = true },
+                    privacyMode = privacyMode
+                )
+
                 ConnectionCard(
                     serverAddress = serverAddress,
                     onServerAddress = { serverAddress = it; fieldsDirty = true },
-                    showVkLink = saved.provider == Provider.VK,
+                    showVkLink = rtcMethod == RtcMethod.VK,
                     vkLink = vkLink,
                     onVkLink = { vkLink = it; fieldsDirty = true },
                     localPort = localPort,
                     onLocalPort = { localPort = it; fieldsDirty = true },
-                    privacyMode = privacyMode
+                    privacyMode = privacyMode,
+                    onOpenSupport = onOpenSupport
                 )
 
                 DnsCard(

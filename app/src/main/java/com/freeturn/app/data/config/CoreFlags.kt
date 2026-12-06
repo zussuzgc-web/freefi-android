@@ -14,6 +14,22 @@ object Provider {
     val VALUES = listOf(VK)
 }
 
+/** Метод обхода: VK остаётся в старом ядре, остальные идут через olcrtc. */
+object RtcMethod {
+    const val VK = "vk"
+    /** Пользовательский метод: сервер сам выдаёт комнату и ключ по подписке. */
+    const val FAST = "fast"
+    const val TELEMOST = "telemost"
+    const val WBSTREAM = "wbstream"
+    /** Скрытый технический метод для пилота на s1. В пользовательском UI не показываем. */
+    const val JITSI = "jitsi"
+    val VALUES = listOf(VK, FAST, TELEMOST, WBSTREAM, JITSI)
+    val RTC_VALUES = listOf(FAST, TELEMOST, WBSTREAM, JITSI)
+
+    fun normalize(value: String): String = if (value in VALUES) value else VK
+    fun isRtc(value: String): Boolean = value in RTC_VALUES
+}
+
 object ObfProfile {
     const val NONE = "none"
     const val RTPOPUS = "rtpopus"
