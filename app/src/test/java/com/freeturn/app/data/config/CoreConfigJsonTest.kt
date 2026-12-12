@@ -164,4 +164,17 @@ class CoreConfigJsonTest {
             o["vk"]!!.jsonObject["streamsPerCred"]!!.jsonPrimitive.content.toInt()
         )
     }
+
+    @Test
+    fun oldConfigsAreCappedAtSixStreams() {
+        val o = parse(base.copy(threads = 12, streamsPerCred = 12))
+        assertEquals(
+            ClientConfig.STABLE_MAX_THREADS,
+            o["turn"]!!.jsonObject["n"]!!.jsonPrimitive.content.toInt()
+        )
+        assertEquals(
+            ClientConfig.STABLE_MAX_THREADS,
+            o["vk"]!!.jsonObject["streamsPerCred"]!!.jsonPrimitive.content.toInt()
+        )
+    }
 }

@@ -113,6 +113,10 @@ fun ClientConfig.toCoreJson(
     val obfOn = srv.obfEnabled && ObfProfile.isValidKey(srv.obfKey)
     // Ядро поднимает встроенный туннель только поверх udp; UI тоже гасит выбор tcp.
     val tcpMode = srv.tcpMode && !wireGuardActive
+    val n = (threads.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS)
+        .coerceAtMost(ClientConfig.STABLE_MAX_THREADS)
+    val spc = (streamsPerCred.takeIf { it > 0 } ?: ClientConfig.DEFAULT_STREAMS_PER_CRED)
+        .coerceAtMost(n)
 
     return CoreConfigJson.encode(
         CoreConfigJson(
@@ -125,8 +129,9 @@ fun ClientConfig.toCoreJson(
             // Маршрутами на Android рулит VpnService.
             routes = false,
             turn = CoreConfigJson.Turn(
-                // Поле обязательное, а CLI без -n брал свой дефолт.
-                n = threads.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS,
+                // Поле обязательное, а CLI без -n брал свой дефолт. Потолок 6 - для всех
+                // конфигов, включая старые и пришедшие из ссылок с n=12.
+                n = n,
                 transport = if (useUdp) CoreConfigJson.TRANSPORT_UDP else CoreConfigJson.TRANSPORT_TCP,
                 host = if (magicSwitch) magicTurn.trim() else "",
                 port = "",
@@ -139,8 +144,7 @@ fun ClientConfig.toCoreJson(
             ),
             vk = CoreConfigJson.Vk(
                 links = listOf(vkLink),
-                streamsPerCred = streamsPerCred.takeIf { it > 0 }
-                    ?: ClientConfig.DEFAULT_STREAMS_PER_CRED,
+                streamsPerCred = spc,
                 manualCaptcha = manualCaptcha,
                 platform = CoreConfigJson.PLATFORM_MOBILE,
                 // Пустой токен не уезжает в JSON: ядро тогда работает как раньше.
