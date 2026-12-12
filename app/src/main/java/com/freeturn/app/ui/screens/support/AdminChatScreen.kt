@@ -5,7 +5,10 @@
 package com.freeturn.app.ui.screens.support
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,15 +31,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,8 +56,11 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.domain.share.SupportAttachment
+import com.freeturn.app.domain.support.SupportAttachmentStore
 import com.freeturn.app.ui.theme.Spacing
 import com.freeturn.app.viewmodel.support.AdminChatViewModel
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import java.io.File
 
 /** cid коротко: первые 8 символов + «…», чтобы карточку не распирало. */
@@ -85,6 +96,9 @@ fun AdminChatScreen(
             conversation = conversation,
             onBack = viewModel::closeConversation,
             onSend = { text, onDone -> viewModel.reply(text, onDone) },
+            onSendAttachment = { att, caption, onDone ->
+                viewModel.sendAttachment(att.file, att.name, att.mime, caption, onDone)
+            },
             onDownload = { att, onResult -> viewModel.downloadAttachment(att, onResult) },
             onDelete = { viewModel.deleteChat() }
         )
@@ -233,13 +247,41 @@ private fun ConversationScreen(
     conversation: AdminChatViewModel.Conversation,
     onBack: () -> Unit,
     onSend: (String, (Boolean) -> Unit) -> Unit,
+    onSendAttachment: (SupportAttachmentStore.CopyResult.Ok, String, (Boolean) -> Unit) -> Unit,
     onDownload: (SupportAttachment, (File?) -> Unit) -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val attachmentStore: SupportAttachmentStore = koinInject()
     var input by rememberSaveable { mutableStateOf("") }
+    var pending by remember { mutableStateOf<SupportAttachmentStore.CopyResult.Ok?>(null) }
+    val currentPending by rememberUpdatedState(pending)
+    val currentSending by rememberUpdatedState(conversation.sending)
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!currentSending) currentPending?.let { attachmentStore.delete(it.file) }
+        }
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            when (val result = attachmentStore.copy(uri)) {
+                is SupportAttachmentStore.CopyResult.Ok -> pending = result
+                SupportAttachmentStore.CopyResult.TooLarge ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.support_attachment_too_large))
+                SupportAttachmentStore.CopyResult.Unreadable ->
+                    snackbarHostState.showSnackbar(context.getString(R.string.support_attachment_unreadable))
+            }
+        }
+    }
 
     LaunchedEffect(conversation.messages.size) {
         if (conversation.messages.isNotEmpty()) {
@@ -286,11 +328,48 @@ private fun ConversationScreen(
                 input = input,
                 onInput = { input = it },
                 sending = conversation.sending,
+                onAttach = { filePicker.launch(arrayOf("*/*")) },
                 onSend = {
-                    onSend(input) { ok -> if (ok) input = "" }
+                    val attachment = pending
+                    if (attachment != null) {
+                        onSendAttachment(attachment, input) { ok ->
+                            if (ok) {
+                                input = ""
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.support_attachment_sent)
+                                    )
+                                }
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.admin_chat_send_failed)
+                                    )
+                                }
+                            }
+                        }
+                        pending = null
+                    } else if (input.isNotBlank()) {
+                        onSend(input) { ok ->
+                            if (!ok) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.admin_chat_send_failed)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                pendingName = pending?.name,
+                sendingAttachmentName = conversation.sendingAttachmentName,
+                onCancelPending = {
+                    pending?.let { attachmentStore.delete(it.file) }
+                    pending = null
                 }
             )
-        }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier

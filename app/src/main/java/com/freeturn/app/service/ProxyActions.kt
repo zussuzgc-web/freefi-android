@@ -7,4 +7,7 @@ package com.freeturn.app.service
 object ProxyActions {
     const val START = "com.freeturn.app.START_PROXY"
     const val STOP = "com.freeturn.app.STOP_PROXY"
+
+    /** Уведомление «нужен вход в ВК» смахнули: снимаем одноразовый дедуп. */
+    const val DISMISS_VK_AUTH = "com.freeturn.app.DISMISS_VK_AUTH"
 }

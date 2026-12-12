@@ -286,6 +286,47 @@ class ShareRepository(context: Context, ssh: SSHManager) {
             execTimeoutMs
         ).asUnit()
 
+    /**
+     * Вложение админа в чат поддержки. Два шага по SSH: (1) b64 файла пишется
+     * в support-files/.att-<случай>, (2) support-attach раскладывает файл и
+     * добавляет сообщение. id вложения генерируется здесь, как у statusd.
+     */
+    suspend fun supportReplyAttachment(
+        cfg: SshConfig,
+        installId: String,
+        fileB64: String,
+        name: String,
+        mime: String,
+        caption: String,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<Unit> {
+        val incoming = ".att-" + randomHex(12)
+        val attId = randomHex(16)
+        val target = ServerControl.SERVER_PREFIX + "/support-files/" + incoming
+        control.uploadB64File(cfg, target, fileB64, via, execTimeoutMs)
+            .getOrElse { return Result.failure(it) }
+        return control.run(
+            cfg,
+            ServerCommand.SupportAttach(
+                installId = installId,
+                attId = attId,
+                incomingFile = incoming,
+                nameB64 = textB64(name),
+                mimeB64 = textB64(mime),
+                captionB64 = textB64(caption)
+            ),
+            via,
+            execTimeoutMs
+        ).asUnit()
+    }
+
+    private fun randomHex(bytes: Int): String {
+        val raw = ByteArray(bytes)
+        java.security.SecureRandom().nextBytes(raw)
+        return raw.joinToString("") { "%02x".format(it) }
+    }
+
     /** Удалить историю чата пользователя; true = файл на сервере существовал и удалён. */
     suspend fun supportDelete(
         cfg: SshConfig,

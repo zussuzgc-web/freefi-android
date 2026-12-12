@@ -1,8 +1,10 @@
 package com.freeturn.app.ui.screens.support
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,12 +24,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import android.widget.Toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,13 +67,18 @@ private fun formatAttachmentSize(size: Long): String = when {
     else -> "$size Б"
 }
 
-/** Пузырь сообщения: [own] - свой (справа), иначе ответ собеседника (слева). */
+/** Пузырь сообщения: [own] - свой (справа), иначе ответ собеседника (слева).
+ *  Долгое нажатие копирует текст сообщения в буфер обмена. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageBubble(
     message: SupportMessage,
     own: Boolean,
     onAttachmentClick: ((SupportAttachment) -> Unit)? = null
 ) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val copyText = message.text.isNotBlank()
     val bubbleColor = if (own) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
@@ -81,6 +92,16 @@ internal fun MessageBubble(
         Column(
             modifier = Modifier
                 .widthIn(max = 320.dp)
+                .combinedClickable(
+                    enabled = copyText,
+                    onLongClick = if (copyText) {
+                        {
+                            clipboard.setText(AnnotatedString(message.text))
+                            Toast.makeText(context, R.string.support_copied, Toast.LENGTH_SHORT).show()
+                        }
+                    } else null,
+                    onClick = {}
+                )
                 .background(
                     color = bubbleColor,
                     shape = RoundedCornerShape(16.dp)

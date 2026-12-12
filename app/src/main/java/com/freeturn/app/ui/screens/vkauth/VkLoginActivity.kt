@@ -29,6 +29,9 @@ class VkLoginActivity : ComponentActivity() {
     private val launcher: ProxyServiceLauncher by inject()
     private var overlay: VkOverlayLogin? = null
 
+    private val autostart: Boolean
+        get() = intent?.getBooleanExtra(EXTRA_AUTOSTART, true) ?: true
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Системный back - тот же штатный выход: флаг «нужен вход» снимаем, чтобы
@@ -47,7 +50,7 @@ class VkLoginActivity : ComponentActivity() {
                         prefs.saveVkAuth(token, userId)
                         ProxyStore.setVkLoginNeeded(false)
                         ProxyNotifier.dismissVkAuth(this@VkLoginActivity)
-                        launcher.start()
+                        if (autostart) launcher.start()
                         finish()
                     }
                 },
@@ -67,7 +70,7 @@ class VkLoginActivity : ComponentActivity() {
                             prefs.saveVkAuth(token, userId)
                             ProxyStore.setVkLoginNeeded(false)
                             ProxyNotifier.dismissVkAuth(this@VkLoginActivity)
-                            launcher.start()
+                            if (autostart) launcher.start()
                             finish()
                         }
                     },
@@ -86,5 +89,13 @@ class VkLoginActivity : ComponentActivity() {
         // если вход всё ещё нужен (токен мог прийти мимо, через браузер).
         val current = overlay ?: return
         if (current.isHidden() && ProxyStore.vkLoginNeeded.value) current.show()
+    }
+
+    companion object {
+        const val EXTRA_AUTOSTART = "autostart"
+
+        fun intent(context: android.content.Context, autostart: Boolean = true) =
+            android.content.Intent(context, VkLoginActivity::class.java)
+                .putExtra(EXTRA_AUTOSTART, autostart)
     }
 }

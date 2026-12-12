@@ -107,6 +107,15 @@ class ProxyNotifier(private val service: Service) {
         )
     }
 
+    private val dismissVkAuthAction: PendingIntent by lazy {
+        PendingIntent.getBroadcast(
+            service,
+            0,
+            Intent(service, ProxyReceiver::class.java).setAction(ProxyActions.DISMISS_VK_AUTH),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
     private val openVkLogin: PendingIntent by lazy {
         val intent = Intent(service, VkLoginActivity::class.java)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -228,6 +237,7 @@ class ProxyNotifier(private val service: Service) {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setAutoCancel(true)
+                .setDeleteIntent(dismissVkAuthAction)
                 .setContentIntent(openVkLogin)
                 .build()
         )

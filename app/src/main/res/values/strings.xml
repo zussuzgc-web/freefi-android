@@ -217,6 +217,7 @@
     <string name="call_link_edit">Изменить ссылку на звонок</string>
     <string name="vk_call_create_button">Создать ссылку на звонок</string>
     <string name="vk_call_need_auth">Сначала войдите в ВК</string>
+    <string name="vk_call_need_login_button">Для генерации ссылки войдите в ВК</string>
     <string name="vk_call_create_error">Не удалось создать звонок в ВК — вставьте ссылку на звонок вручную</string>
     <string name="vk_call_open">Открыть ВК-звонки</string>
     <string name="call_link_empty_error">Введите ссылку на звонок</string>
@@ -553,6 +554,8 @@
     <string name="settings_servers_desc">Управление добавленными серверами и их настройками</string>
     <string name="settings_mylinks">Мои ссылки</string>
     <string name="settings_mylinks_desc">Ссылки, закреплённые за вашим ВК-аккаунтом</string>
+    <string name="settings_vk_login">Войти в ВК</string>
+    <string name="settings_vk_login_desc">Аккаунт для генерации ссылок на звонок и подключения</string>
     <string name="mylinks_title">Мои ссылки</string>
     <string name="mylinks_refresh">Обновить</string>
     <string name="mylinks_empty_title">Ссылки появятся после следующего входа в ВК</string>
@@ -736,6 +739,7 @@
     <string name="support_attachment_too_large">Файл больше 25 МБ — выберите другой</string>
     <string name="support_sending_attachment">Отправка файла: %1$s</string>
     <string name="support_attachment_sent">Файл отправлен</string>
+    <string name="support_copied">Скопировано</string>
     <string name="support_error_rate_limited">Слишком много сообщений, подождите минуту</string>
     <string name="support_error_too_long">Сообщение слишком длинное (максимум 2000 символов)</string>
     <string name="support_error_too_large">Файл больше 25 МБ</string>
@@ -759,4 +763,5 @@
     <string name="admin_chat_delete_text">История переписки с этим пользователем будет удалена с сервера. Восстановить её нельзя.</string>
     <string name="admin_chat_delete_confirm">Удалить</string>
     <string name="admin_chat_messages_format">Сообщений: %1$d</string>
+    <string name="admin_chat_send_failed">Не отправлено: сервер недоступен</string>
 </resources>

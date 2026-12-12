@@ -105,7 +105,57 @@ class ServerControl(
     }
 
     /** PREFIX, куда серверный скрипт кладёт своё состояние (см. 00-header.sh). */
-    private val serverPrefix = "/opt/free-turn-proxy"
+    private val serverPrefix = SERVER_PREFIX
+
+    /**
+     * Залить base64-данные файлом на сервер (через SSH stdin, как деплой
+     * statusd). Путь обязан лежать внутри $PREFIX - вызывается только для
+     * входящих вложений чата поддержки. [via] - jump-хост при фолбэке.
+     */
+    suspend fun uploadB64File(
+        cfg: SshConfig,
+        relativePath: String,
+        b64: String,
+        via: SshConfig? = null,
+        execTimeoutMs: Int = 180_000
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (cfg.ip.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("no SSH config"))
+        }
+        if (!relativePath.startsWith('/') || relativePath.contains("..") ||
+            !relativePath.startsWith("$serverPrefix/")
+        ) {
+            return@withContext Result.failure(IllegalStateException("bad target path"))
+        }
+        val cmd = when (cfg.rootMode) {
+            SshConfig.SUDO_NOPASS -> "sudo -n bash -c 'cat > $relativePath'"
+            SshConfig.SUDO_PASS   -> "sudo -k -S -p '' bash -c 'cat > $relativePath'"
+            else                  -> "bash -c 'cat > $relativePath'"
+        }
+        val stdin = if (cfg.rootMode == SshConfig.SUDO_PASS) {
+            effectiveSudoPassword(cfg) + "\n" + b64 + "\n"
+        } else {
+            b64 + "\n"
+        }
+        val output = ssh.executeWithStdin(
+            ip = cfg.ip,
+            port = cfg.port,
+            user = cfg.username,
+            pass = cfg.password,
+            command = cmd,
+            stdin = stdin,
+            knownFingerprint = cfg.hostFingerprint.ifEmpty { null },
+            sshKey = if (cfg.authType == SshConfig.AUTH_SSH_KEY) cfg.sshKey else "",
+            execTimeoutMs = execTimeoutMs,
+            via = via
+        )
+        // Файл пишем напрямую (stdout пустой) - ok, если транспорт жив.
+        if (output.startsWith("ERROR:")) {
+            Result.failure(IllegalStateException(output.take(80)))
+        } else {
+            Result.success(Unit)
+        }
+    }
 
     /**
      * Деплой управления на сервер: пишет локальную копию control.sh. Нужна для
@@ -201,6 +251,8 @@ class ServerControl(
 
     companion object {
         const val SCRIPT_ASSET = "free-turn-control.sh"
+        /** Каталог состояния на сервере (68-support.sh: SUPPORT_DIR="$PREFIX/support"). */
+        const val SERVER_PREFIX = "/opt/free-turn-proxy"
         private const val SCRIPT_MISSING =
             "Скрипт управления сервером не входит в эту сборку (соберите её с каталогом server-control)"
 

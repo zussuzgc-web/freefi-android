@@ -67,6 +67,19 @@ sealed class ServerCommand {
     data class SupportRead(val installId: String) : ServerCommand()
     /** Ответ админа в чат поддержки (текст base64). */
     data class SupportReply(val installId: String, val replyB64: String) : ServerCommand()
+    /**
+     * Вложение админа в чат поддержки: файл уже залит на сервер как
+     * [incomingFile] (.att-* в support-files), команда раскладывает его по
+     * support-files/<install_id>/<attId> и добавляет сообщение в чат.
+     */
+    data class SupportAttach(
+        val installId: String,
+        val attId: String,
+        val incomingFile: String,
+        val nameB64: String,
+        val mimeB64: String,
+        val captionB64: String
+    ) : ServerCommand()
     /** Удалить историю чата пользователя. */
     data class SupportDelete(val installId: String) : ServerCommand()
 
@@ -142,6 +155,15 @@ sealed class ServerCommand {
         is SupportList -> listOf("support-list")
         is SupportRead -> listOf("support-read", "--install-id=$installId")
         is SupportReply -> listOf("support-reply", "--install-id=$installId", "--reply-b64=$replyB64")
+        is SupportAttach -> listOf(
+            "support-attach",
+            "--install-id=$installId",
+            "--att-id=$attId",
+            "--att-file=$incomingFile",
+            "--name-b64=$nameB64",
+            "--mime-b64=$mimeB64",
+            "--caption-b64=$captionB64"
+        )
         is SupportDelete -> listOf("support-delete", "--install-id=$installId")
         is Uninstall -> buildList {
             add("uninstall")

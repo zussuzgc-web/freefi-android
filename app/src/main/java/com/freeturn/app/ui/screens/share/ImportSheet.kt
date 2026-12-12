@@ -31,20 +31,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.config.RtcMethod
 import com.freeturn.app.domain.vkauth.VkCallCreator
+import com.freeturn.app.ui.screens.vkauth.VkLoginActivity
 import com.freeturn.app.ui.components.EmptyState
 import com.freeturn.app.ui.components.InlineErrorCard
 import com.freeturn.app.ui.components.ProtocolPills
@@ -174,7 +180,25 @@ fun ImportSheet(
             }
 
             if (state.vkNeedsAuth) {
-                InlineErrorCard(stringResource(R.string.vk_call_need_auth))
+                val context = LocalContext.current
+                Button(
+                    onClick = {
+                        context.startActivity(VkLoginActivity.intent(context, autostart = false))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.vk_call_need_login_button))
+                }
+            }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, state.vkNeedsAuth) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME && state.vkNeedsAuth) {
+                        viewModel.createVkCall()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
             if (state.vkCreateError) {

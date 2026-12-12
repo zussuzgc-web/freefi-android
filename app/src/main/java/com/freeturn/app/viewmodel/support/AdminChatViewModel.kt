@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Base64
 
 /**
  * Консоль чата поддержки (сторона админа): сводки чатов собираются со ВСЕХ
@@ -46,6 +47,8 @@ class AdminChatViewModel(
     companion object {
         /** Интервал опроса открытого чата, мс. */
         const val CHAT_POLL_INTERVAL_MS = 15_000L
+        /** Лимит подписи к вложению, символов (как у сообщений на сервере). */
+        const val MAX_CAPTION_LEN = 2000
         private const val REFRESH_DIRECT_TIMEOUT_MS = 15_000
         private const val REFRESH_JUMP_TIMEOUT_MS = 30_000
     }
@@ -71,7 +74,8 @@ class AdminChatViewModel(
         val cid: String,
         val messages: List<SupportMessage> = emptyList(),
         val loading: Boolean = false,
-        val sending: Boolean = false
+        val sending: Boolean = false,
+        val sendingAttachmentName: String? = null
     )
 
     data class State(
@@ -287,6 +291,67 @@ class AdminChatViewModel(
                 return@update it
             }
             it.copy(conversation = cur.copy(messages = sorted, loading = false))
+        }
+    }
+
+    /**
+     * Вложение админа в открытый чат. Файл - временная копия из
+     * [SupportAttachmentStore]; после попытки отправки удаляем её всегда
+     * (как на стороне пользователя). Успех -> перезагрузка истории.
+     */
+    fun sendAttachment(
+        file: File,
+        name: String,
+        mime: String,
+        caption: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val conv = _state.value.conversation
+        if (conv == null) {
+            attachmentStore.delete(file)
+            return onDone(false)
+        }
+        if (conv.sending) {
+            attachmentStore.delete(file)
+            return onDone(false)
+        }
+        _state.update {
+            val cur = it.conversation ?: return@update it
+            it.copy(conversation = cur.copy(sending = true, sendingAttachmentName = name))
+        }
+        viewModelScope.launch {
+            var ok = false
+            try {
+                val snapshot = prefs.serversSnapshot.first()
+                val server = snapshot.list.firstOrNull { it.id == conv.serverId }
+                val b64 = withContext(Dispatchers.IO) {
+                    Base64.getEncoder().encodeToString(file.readBytes())
+                }
+                ok = server != null && withFallback(server, snapshot) { via, timeout ->
+                    shareRepo.supportReplyAttachment(
+                        server.ssh, conv.installId, b64, name, mime,
+                        caption.take(MAX_CAPTION_LEN),
+                        via = via,
+                        execTimeoutMs = timeout
+                    )
+                }.isSuccess
+            } catch (_: Exception) {
+                ok = false
+            } finally {
+                attachmentStore.delete(file)
+            }
+            _state.update {
+                val cur = it.conversation ?: return@update it
+                it.copy(conversation = cur.copy(sending = false, sendingAttachmentName = null))
+            }
+            if (ok) {
+                loadMessages()
+            } else {
+                _state.update {
+                    it.copy(error = "Вложение не отправлено: сервер недоступен (SSH).")
+                }
+            }
+            onDone(ok)
         }
     }
 

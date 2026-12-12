@@ -732,6 +732,7 @@ class ProxyService : VpnService() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         var kickPending = false
         var reconnectTried = false
+        var firstHandshakeLogged = false
         while (isCurrent(session)) {
             delay(WATCHDOG_TICK_MS)
             if (!isCurrent(session)) return
@@ -748,6 +749,17 @@ class ProxyService : VpnService() {
             }
             if (rtcActive) continue
             val health = engine.tunnelHealth()
+            if (health.up && health.handshakeAgeSec < 0) {
+                if (!firstHandshakeLogged) {
+                    firstHandshakeLogged = true
+                    ProxyStore.log(
+                        "Туннель: первый handshake не произошёл (wg rx=${health.rxBytes} tx=${health.txBytes})",
+                        LogLevel.Warning
+                    )
+                }
+            } else {
+                firstHandshakeLogged = false
+            }
             val d = TunnelWatchdog.decide(health.up, health.handshakeAgeSec, kickPending)
             kickPending = d.kickPending
             when (d.action) {

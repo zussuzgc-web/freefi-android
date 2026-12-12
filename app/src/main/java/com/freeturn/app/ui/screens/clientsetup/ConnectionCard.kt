@@ -11,6 +11,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,15 +19,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.freeturn.app.R
 import com.freeturn.app.data.AppPreferences
 import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.domain.vkauth.VkCallCreator
+import com.freeturn.app.ui.screens.vkauth.VkLoginActivity
 import com.freeturn.app.ui.components.InlineErrorCard
 import com.freeturn.app.ui.components.LabeledTextField
 import com.freeturn.app.ui.components.SectionLabel
@@ -91,28 +96,45 @@ internal fun ConnectionCard(
                 var vkCreating by remember { mutableStateOf(false) }
                 var vkNeedsAuth by remember { mutableStateOf(false) }
                 var vkCreateError by remember { mutableStateOf(false) }
+                var vkLoginPending by remember { mutableStateOf(false) }
+
+                suspend fun tryCreate() {
+                    vkCreating = true
+                    vkNeedsAuth = false
+                    vkCreateError = false
+                    val auth = prefs.vkAuth()
+                    if (auth == null) {
+                        vkNeedsAuth = true
+                    } else {
+                        vkCallCreator.create(auth.token).fold(
+                            onSuccess = { link ->
+                                HapticUtil.perform(context, HapticUtil.Pattern.SUCCESS)
+                                onVkLink(link)
+                            },
+                            onFailure = { vkCreateError = true }
+                        )
+                    }
+                    vkCreating = false
+                }
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME && vkLoginPending) {
+                            vkLoginPending = false
+                            scope.launch {
+                                if (prefs.vkAuth() != null) tryCreate()
+                            }
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
 
                 TextButton(
                     onClick = {
                         if (vkCreating) return@TextButton
-                        scope.launch {
-                            vkCreating = true
-                            vkNeedsAuth = false
-                            vkCreateError = false
-                            val auth = prefs.vkAuth()
-                            if (auth == null) {
-                                vkNeedsAuth = true
-                            } else {
-                                vkCallCreator.create(auth.token).fold(
-                                    onSuccess = { link ->
-                                        HapticUtil.perform(context, HapticUtil.Pattern.SUCCESS)
-                                        onVkLink(link)
-                                    },
-                                    onFailure = { vkCreateError = true }
-                                )
-                            }
-                            vkCreating = false
-                        }
+                        scope.launch { tryCreate() }
                     },
                     enabled = !vkCreating,
                     modifier = Modifier.fillMaxWidth()
@@ -125,7 +147,15 @@ internal fun ConnectionCard(
                 }
 
                 if (vkNeedsAuth) {
-                    InlineErrorCard(stringResource(R.string.vk_call_need_auth))
+                    Button(
+                        onClick = {
+                            vkLoginPending = true
+                            context.startActivity(VkLoginActivity.intent(context, autostart = false))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.vk_call_need_login_button))
+                    }
                 }
 
                 if (vkCreateError) {

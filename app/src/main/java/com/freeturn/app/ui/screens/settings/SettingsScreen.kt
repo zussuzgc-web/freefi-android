@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +40,7 @@ import com.freeturn.app.ui.components.SettingsGroupItem
 import com.freeturn.app.ui.components.SettingsSwitchRow
 import com.freeturn.app.ui.components.SupportChoiceDialog
 import com.freeturn.app.ui.components.TELEGRAM_SUPPORT_URL
+import com.freeturn.app.ui.screens.vkauth.VkLoginActivity
 import com.freeturn.app.viewmodel.settings.SettingsViewModel
 import com.freeturn.app.ui.theme.Spacing
 
@@ -57,6 +59,7 @@ fun SettingsScreen(
     onOpenAdminChat: () -> Unit = {}
 ) {
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     var showSupportChoice by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -86,7 +89,7 @@ fun SettingsScreen(
             ) {
                 SettingsGroup {
                     // «Чат поддержки» - опция админа: не логин или нет серверов с SSH -> нет пункта.
-                    val count = if (showAdminChat) 7 else 6
+                    val count = if (showAdminChat) 8 else 7
                     SettingsGroupItem(0, count) {
                         SettingsEntryRow(
                             iconRes = R.drawable.database_24px,
@@ -121,6 +124,16 @@ fun SettingsScreen(
                     }
                     SettingsGroupItem(4, count) {
                         SettingsEntryRow(
+                            iconRes = R.drawable.person_24px,
+                            title = stringResource(R.string.settings_vk_login),
+                            subtitle = stringResource(R.string.settings_vk_login_desc),
+                            onClick = {
+                                context.startActivity(VkLoginActivity.intent(context, autostart = false))
+                            }
+                        )
+                    }
+                    SettingsGroupItem(5, count) {
+                        SettingsEntryRow(
                             iconRes = R.drawable.chat_24px,
                             title = stringResource(R.string.settings_support),
                             subtitle = stringResource(R.string.settings_support_desc),
@@ -129,7 +142,7 @@ fun SettingsScreen(
                         )
                     }
                     if (showAdminChat) {
-                        SettingsGroupItem(5, count) {
+                        SettingsGroupItem(6, count) {
                             SettingsEntryRow(
                                 iconRes = R.drawable.chat_24px,
                                 title = stringResource(R.string.settings_admin_chat),

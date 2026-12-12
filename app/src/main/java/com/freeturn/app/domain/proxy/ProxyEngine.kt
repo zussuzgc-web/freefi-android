@@ -87,7 +87,9 @@ class ProxyEngine(private val stateDir: String) {
     data class TunnelHealth(
         val up: Boolean,
         /** Секунд с последнего handshake; -1 - handshake ещё не было (или туннеля нет). */
-        val handshakeAgeSec: Long
+        val handshakeAgeSec: Long,
+        val rxBytes: Long = 0,
+        val txBytes: Long = 0,
     )
 
     /**
@@ -100,7 +102,9 @@ class ProxyEngine(private val stateDir: String) {
         val s = Mobile.tunnelStats()
         TunnelHealth(
             up = s.up,
-            handshakeAgeSec = if (s.handshakeAgeSec >= 0) s.handshakeAgeSec else -1
+            handshakeAgeSec = if (s.handshakeAgeSec >= 0) s.handshakeAgeSec else -1,
+            rxBytes = s.rxBytes,
+            txBytes = s.txBytes,
         )
     } catch (e: Throwable) {
         TunnelHealth(up = false, handshakeAgeSec = -1)
