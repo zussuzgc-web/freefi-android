@@ -1,5 +1,15 @@
 # Changelog
 
+## [6.2.0](https://github.com/zussuzgc-web/freefi-android/compare/v6.1.0...v6.2.0) (2026-12-12)
+
+
+### Features
+
+* 7.2.3 — Мои ссылки (привязка к ВК + восстановление), уведомление о входе в ВК, снежинки, стабильность потоков ([af4bc09](https://github.com/zussuzgc-web/freefi-android/commit/af4bc091174c4c41d30f366c6678ff8c6e2097e6))
+* **app:** cap all configs at 6 TURN streams ([699c482](https://github.com/zussuzgc-web/freefi-android/commit/699c482836ef3f2f1c83f91ddec2cffd3de376a9))
+* **app:** default to 6 TURN streams ([bac4f3b](https://github.com/zussuzgc-web/freefi-android/commit/bac4f3b50a7d0cc2bdb829bd73a1a6e5316d833f))
+* VK login UI, copy support messages, connection stability ([3680e35](https://github.com/zussuzgc-web/freefi-android/commit/3680e35b6b69111e7850bc28e8f0f142cea2f173))
+
 ## [6.0.2](https://github.com/zussuzgc-web/freefi-android/compare/v6.0.1...v6.0.2)
 
 ### Fixes
