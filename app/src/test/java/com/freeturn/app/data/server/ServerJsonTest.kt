@@ -47,4 +47,12 @@ class ServerJsonTest {
         val raw = """[{"id":"1","name":"s","opts":{"proxyMode":"quic"}}]"""
         assertEquals(ProxyMode.UDP, ServerJson.decodeList(raw).single().opts.proxyMode)
     }
+
+    @Test
+    fun `client without threads falls back to 6`() {
+        val raw = """[{"id":"1","name":"s"}]"""
+        val client = ServerJson.decodeList(raw).single().client
+        assertEquals(6, client.threads)
+        assertEquals(6, client.streamsPerCred)
+    }
 }

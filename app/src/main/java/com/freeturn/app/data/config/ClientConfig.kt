@@ -55,8 +55,8 @@ data class ClientConfig(
 
     companion object {
         const val DEFAULT_LOCAL_PORT = "127.0.0.1:9000"
-        const val DEFAULT_THREADS = 12
-        const val DEFAULT_STREAMS_PER_CRED = 12
+        const val DEFAULT_THREADS = 6
+        const val DEFAULT_STREAMS_PER_CRED = 6
         // Не настройка, а константа транспорта: WG идёт поверх TURN (STUN-обёртка +
         // UDP + IP), дефолтные 1420 фрагментируются. 1280 - минимум IPv6, живёт везде.
         // Серверная сторона держит то же значение (control.sh, WG_MTU).

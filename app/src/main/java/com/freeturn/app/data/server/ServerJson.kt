@@ -121,7 +121,7 @@ internal object ServerJson {
                     if (it in Provider.VALUES) it else Provider.VK
                 },
                 // Фоллбэки = дефолты ClientConfig (для новых полей).
-                threads = cliO.optInt("threads", 12),
+                threads = cliO.optInt("threads", 6),
                 streamsPerCred = cliO.optInt("streamsPerCred", 6),
                 useUdp = cliO.optBoolean("useUdp", false),
                 manualCaptcha = cliO.optBoolean("manualCaptcha", false),
