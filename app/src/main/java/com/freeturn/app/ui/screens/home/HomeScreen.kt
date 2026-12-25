@@ -54,8 +54,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.freeturn.app.R
+import com.freeturn.app.data.config.RtcMethod
 import com.freeturn.app.data.config.SplitTunnelMode
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
+import com.freeturn.app.ui.components.SnowfallOverlay
+import com.freeturn.app.ui.components.newYearSnowCap
 import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.domain.UpdateState
 import com.freeturn.app.domain.ping.PingState
@@ -94,7 +97,7 @@ fun HomeScreen(
     val updateDismissal by settingsViewModel.updateDismissal.collectAsStateWithLifecycle()
     val appNotice by settingsViewModel.appNotice.collectAsStateWithLifecycle()
     val privacyMode by settingsViewModel.privacyMode.collectAsStateWithLifecycle()
-    val seasonalDecor by settingsViewModel.seasonalDecor.collectAsStateWithLifecycle()
+    val effectiveDecor by settingsViewModel.effectiveDecor.collectAsStateWithLifecycle()
     val serversSnapshot by settingsViewModel.serversSnapshot.collectAsStateWithLifecycle()
     val subscription by settingsViewModel.subscription.collectAsStateWithLifecycle()
     val serverPings by settingsViewModel.serverPings.collectAsStateWithLifecycle()
@@ -155,7 +158,7 @@ fun HomeScreen(
     }
 
     fun startProxyWithTunnel() {
-        if (clientConfig.wireGuardActive) {
+        if (RtcMethod.isRtc(clientConfig.rtcMethod) || clientConfig.wireGuardActive) {
             val vpnIntent: Intent? = VpnService.prepare(context)
             if (vpnIntent != null) {
                 wireGuardPermissionLauncher.launch(vpnIntent)
@@ -245,6 +248,9 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+                // Новогодний снег поверх фона (штатного и пользовательского),
+                // но под контентом: управляется тумблером «Сезонный декор».
+                SnowfallOverlay(enabled = effectiveDecor, modifier = Modifier.fillMaxSize())
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -264,7 +270,8 @@ fun HomeScreen(
                     ConnectionHero(
                         status = status,
                         uptimeText = uptimeText,
-                        decorEnabled = seasonalDecor,
+                        decorEnabled = effectiveDecor,
+                        rtcActive = RtcMethod.isRtc(clientConfig.rtcMethod),
                         onToggle = {
                             // Любая непокоящаяся фаза (включая капчу и старт) - остановка.
                             if (status.busy) {
@@ -285,21 +292,37 @@ fun HomeScreen(
                         modifier = Modifier.padding(top = Spacing.sm)
                     )
                     // Кнопка статистики (график трафика + время, локальные данные).
-                    StatsButton(onOpenStats, modifier = Modifier.padding(top = Spacing.lg))
+                    StatsButton(
+                        onOpenStats,
+                        festive = effectiveDecor,
+                        modifier = Modifier.padding(top = Spacing.lg)
+                    )
                     val activeId = serversSnapshot.activeId
                     if (activeId != null) {
                         PingStatusButton(
                             state = serverPings[activeId],
                             onClick = { settingsViewModel.checkServerPing(activeId) },
+                            festive = effectiveDecor,
                             modifier = Modifier.padding(top = Spacing.sm)
                         )
                     }
                 }
 
+                HomeModeSwitcher(
+                    method = clientConfig.rtcMethod,
+                    enabled = status.phase != ProxyPhase.Starting && status.phase != ProxyPhase.Connecting,
+                    festive = effectiveDecor,
+                    onSelect = settingsViewModel::applyBypassMode,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = Spacing.xs, start = Spacing.lg, end = Spacing.lg)
+                )
+
                 // Индикатор split-tunneling (только для WG).
                 if (clientConfig.wireGuardActive) {
                     SplitTunnelButton(
                         splitActive = clientConfig.splitTunnelMode != SplitTunnelMode.ALL,
+                        festive = effectiveDecor,
                         onClick = {
                             HapticUtil.perform(context, HapticUtil.Pattern.CLICK)
                             showSplitSheet.value = true
@@ -358,6 +381,7 @@ private fun daysWord(n: Long): String = when {
 @Composable
 private fun StatsButton(
     onOpenStats: () -> Unit,
+    festive: Boolean,
     modifier: Modifier = Modifier
 ) {
     // Полупрозрачная капсула с обводкой - в паре с «Проверить пинг».
@@ -366,7 +390,7 @@ private fun StatsButton(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)),
         onClick = onOpenStats,
-        modifier = modifier
+        modifier = modifier.newYearSnowCap(festive, CircleShape, charmIndex = 0)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -432,6 +456,7 @@ private fun SubscriptionHint(
 private fun PingStatusButton(
     state: PingState?,
     onClick: () -> Unit,
+    festive: Boolean,
     modifier: Modifier = Modifier
 ) {
     // Полупрозрачная капсула с обводкой - как у пилюли потоков, но насквозь видна.
@@ -440,7 +465,7 @@ private fun PingStatusButton(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)),
         onClick = onClick,
-        modifier = modifier
+        modifier = modifier.newYearSnowCap(festive, CircleShape, charmIndex = 1)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

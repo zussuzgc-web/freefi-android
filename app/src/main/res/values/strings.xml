@@ -246,11 +246,24 @@
     <string name="provider_vk">VK Calls</string>
     <string name="rtc_method_title">Метод обхода</string>
     <string name="rtc_method_vk">VK звонки</string>
+    <string name="home_mode_vk">С аккаунтом</string>
+    <string name="home_mode_vk_teams">Анонимно</string>
+    <string name="home_mode_vkteams">Запасной</string>
+    <string name="home_mode_vk_warning">Возможна блокировка аккаунта</string>
+    <string name="home_mode_vkteams_warning">Медленный режим</string>
+    <string name="home_rtc_channel">1 WebRTC-канал</string>
     <string name="rtc_method_fast">Быстрый RTC</string>
     <string name="rtc_fast_hint">Комната и ключ создаются сервером при подключении. Ничего вводить не нужно.</string>
     <string name="rtc_method_telemost">Yandex Telemost</string>
     <string name="rtc_telemost_hint">Вставьте ссылку на комнату Telemost (https://telemost.yandex.ru/j/...) или только её ID. Ключ шифрования должен совпадать с ключом сервера.</string>
     <string name="rtc_method_wbstream">VBStreams</string>
+    <string name="rtc_method_vkteams_turn">VK Teams (TURN)</string>
+    <string name="rtc_vkteams_turn_hint">Анонимные TURN-данные VK Teams без входа в VK. Нужен WireGuard-конфиг сервера.</string>
+    <string name="rtc_method_yandex_turn">Yandex (TURN)</string>
+    <string name="rtc_yandex_room_label">ID комнаты Telemost</string>
+    <string name="rtc_yandex_turn_hint">TURN-данные Yandex Telemost по комнате, без аккаунта. Можно оставить пустым для комнаты по умолчанию.</string>
+    <string name="rtc_method_vkteams">VK Teams (RTC)</string>
+    <string name="rtc_vkteams_hint">WebRTC-комната VK Teams: ссылка/хэш комнаты и 64-символьный ключ сервера.</string>
     <string name="rtc_room_label">Комната или ссылка</string>
     <string name="rtc_room_support">Создана администратором в сервисе видеозвонков</string>
     <string name="rtc_key_label">Ключ шифрования</string>
@@ -423,7 +436,13 @@
     <string name="remind_channel">Окончание подписки</string>
     <string name="remind_channel_desc">Напоминания за 3 и за 1 день до окончания подписки</string>
     <string name="stats_left">Осталось</string>
-    <string name="seasonal_decor_desc">Листва и свечение вокруг кнопки подключения</string>
+    <string name="seasonal_decor_desc">Снег на фоне, шапки на кнопках и снежинки героя</string>
+
+    <!-- Поздравление с Новым годом: ровно в 00:00 1 января. -->
+    <string name="newyear_title">С новым годом!</string>
+    <string name="newyear_body">Спасибо, что остаётесь с нами</string>
+    <string name="newyear_channel">Поздравления</string>
+    <string name="newyear_channel_desc">Поздравления с праздниками</string>
 
     <!-- Notifications -->
     <string name="notif_proxy_title">FreeFi</string>

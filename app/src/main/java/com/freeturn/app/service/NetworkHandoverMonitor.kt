@@ -9,9 +9,14 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 
 /**
  * Следит за сменой ФИЗИЧЕСКОЙ сети (Wi-Fi <-> LTE и т.п.) и дёргает [onHandover];
@@ -172,6 +177,44 @@ class NetworkHandoverMonitor(
         }.orEmpty()
     } catch (_: Exception) {
         ""
+    }
+
+    suspend fun responsiveDnsServers(): String = withContext(Dispatchers.IO) {
+        val servers = physicalDnsServers()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (servers.size <= 1) return@withContext servers.joinToString(",")
+        val alive = servers.filter { dnsResponds(it) }
+        if (alive.isEmpty()) return@withContext servers.joinToString(",")
+        (alive + servers.filterNot { it in alive }).joinToString(",")
+    }
+
+    private fun dnsResponds(server: String): Boolean {
+        if (server.contains(':')) return false
+        return try {
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 1_500
+                socket.connect(InetAddress.getByName(server), 53)
+                val query = byteArrayOf(
+                    0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00,
+                    0x03, 'd'.code.toByte(), 'n'.code.toByte(), 's'.code.toByte(),
+                    0x06, 'g'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(),
+                    'g'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
+                    0x00, 0x00, 0x01, 0x00, 0x01
+                )
+                socket.send(DatagramPacket(query, query.size))
+                val response = ByteArray(512)
+                val packet = DatagramPacket(response, response.size)
+                socket.receive(packet)
+                packet.length >= 12 &&
+                    response[0] == query[0] &&
+                    response[1] == query[1]
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /**

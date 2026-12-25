@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freeturn.app.data.AppPreferences
 import com.freeturn.app.data.config.ClientConfig
+import com.freeturn.app.data.config.DnsMode
 import com.freeturn.app.data.config.KcpProfile
 import com.freeturn.app.data.config.ObfProfile
 import com.freeturn.app.data.config.ProxyMode
@@ -45,6 +46,7 @@ data class ImportUiState(
             if (saving || saved) return false
             return when {
                 l.rtcMethod == RtcMethod.FAST -> true
+                RtcMethod.isGuestTurn(l.rtcMethod) -> true
                 RtcMethod.isRtc(l.rtcMethod) -> l.rtcRoom.isNotBlank() && l.rtcKey.length == 64
                 else -> vkLink.isNotBlank()
             }
@@ -169,7 +171,10 @@ class ImportViewModel(
                 rtcTransport = link.rtcTransport.ifBlank { "vp8channel" },
                 rtcRoom = link.rtcRoom,
                 rtcKey = link.rtcKey,
-                rtcToken = link.rtcToken
+                rtcToken = link.rtcToken,
+                dnsMode = if (link.dnsMode in DnsMode.VALUES) link.dnsMode else DnsMode.AUTO,
+                customDns = link.dnsServers,
+                useCarrierDns = link.dnsServers.isBlank()
             ),
             opts = ServerOpts(
                 obfProfile = link.obfProfile.ifBlank { ObfProfile.NONE },

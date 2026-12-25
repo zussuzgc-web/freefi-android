@@ -93,6 +93,13 @@ class App : Application() {
         reportPreviousExit()
         warmUpCore()
         observeWidgetState()
+        // Точный будильник на 00:00 1 января: при каждом старте ставим заново -
+        // так он живёт и после перезагрузки, и после обновления приложения.
+        scope.launch {
+            com.freeturn.app.domain.notice.NewYearNotifier.schedule(this@App, appPreferences)
+            // Серверный флаг декора: тянем раз за процесс, кэш в prefs.
+            com.freeturn.app.domain.notice.DecorRemote.refresh(appPreferences)
+        }
     }
 
     /**

@@ -86,6 +86,7 @@ data class CoreConfigJson(
         const val TUNNEL_MODE_NONE = "none"
         const val TUNNEL_MODE_WG = "wg"
         const val PLATFORM_MOBILE = "mobile"
+        const val DEFAULT_YANDEX_TURN_ROOM = "01226426248404"
 
         fun encode(cfg: CoreConfigJson): String = json.encodeToString(cfg)
     }
@@ -113,10 +114,27 @@ fun ClientConfig.toCoreJson(
     val obfOn = srv.obfEnabled && ObfProfile.isValidKey(srv.obfKey)
     // Ядро поднимает встроенный туннель только поверх udp; UI тоже гасит выбор tcp.
     val tcpMode = srv.tcpMode && !wireGuardActive
+    val threadCap = if (rtcMethod == RtcMethod.VK_TEAMS_TURN) {
+        ClientConfig.ANON_MAX_THREADS
+    } else {
+        ClientConfig.STABLE_MAX_THREADS
+    }
     val n = (threads.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS)
-        .coerceAtMost(ClientConfig.STABLE_MAX_THREADS)
+        .coerceAtMost(threadCap)
     val spc = (streamsPerCred.takeIf { it > 0 } ?: ClientConfig.DEFAULT_STREAMS_PER_CRED)
         .coerceAtMost(n)
+    val effectiveProvider = when (rtcMethod) {
+        RtcMethod.VK_TEAMS_TURN -> Provider.VK_TEAMS
+        RtcMethod.YANDEX_TURN -> Provider.YANDEX_TURN
+        else -> provider
+    }
+    val vkLinks = when (rtcMethod) {
+        RtcMethod.VK_TEAMS_TURN -> emptyList()
+        RtcMethod.YANDEX_TURN -> listOf(
+            rtcRoom.trim().ifBlank { vkLink.trim() }.ifBlank { CoreConfigJson.DEFAULT_YANDEX_TURN_ROOM }
+        )
+        else -> listOf(vkLink)
+    }
 
     return CoreConfigJson.encode(
         CoreConfigJson(
@@ -125,7 +143,7 @@ fun ClientConfig.toCoreJson(
             deviceId = deviceId,
             // Подписок в приложении нет: узел всегда задан руками или ссылкой.
             subUrl = "",
-            provider = provider,
+            provider = effectiveProvider,
             // Маршрутами на Android рулит VpnService.
             routes = false,
             turn = CoreConfigJson.Turn(
@@ -143,12 +161,12 @@ fun ClientConfig.toCoreJson(
                 listen = localPort,
             ),
             vk = CoreConfigJson.Vk(
-                links = listOf(vkLink),
+                links = vkLinks,
                 streamsPerCred = spc,
                 manualCaptcha = manualCaptcha,
                 platform = CoreConfigJson.PLATFORM_MOBILE,
                 // Пустой токен не уезжает в JSON: ядро тогда работает как раньше.
-                userToken = vkUserToken.takeIf { it.isNotBlank() },
+                userToken = if (rtcMethod == RtcMethod.VK) vkUserToken.takeIf { it.isNotBlank() } else null,
             ),
             obf = CoreConfigJson.Obf(
                 profile = if (obfOn) srv.obfProfile else ObfProfile.NONE,

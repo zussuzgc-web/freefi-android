@@ -19,7 +19,9 @@ import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.OlcConfigJson
 import com.freeturn.app.data.config.Provider
 import com.freeturn.app.data.config.RtcMethod
+import com.freeturn.app.data.config.effectiveAnonThreads
 import com.freeturn.app.data.config.toCoreJson
+import com.freeturn.app.data.config.withAnonFallbackThreads
 import com.freeturn.app.domain.proxy.LogLevel
 import com.freeturn.app.domain.proxy.OlcEngine
 import com.freeturn.app.domain.proxy.ProxyEngine
@@ -98,6 +100,8 @@ class ProxyService : VpnService() {
     private val restartPending = AtomicBoolean(false)
     // Метки последних полных рестартов для шторм-детектора (STORM_*).
     private val restartTimes = mutableListOf<Long>()
+    @Volatile private var anonFallback = false
+    @Volatile private var anonAttempt: AnonAttempt? = null
 
     // Тихий refresh токена ВК один одновременно: два невидимых WebView за одним redirect'ом.
     private val vkRefreshMutex = Mutex()
@@ -239,7 +243,10 @@ class ProxyService : VpnService() {
         ProxyStore.setLogsEnabled(cfg.logsEnabled)
         // Лог рестарта не чистим: строка "Процесс запущен" от App - единственный след того,
         // что процесс убивали, и после clearLogs от неё ничего бы не осталось.
-        if (fresh) ProxyStore.clearLogs()
+        if (fresh) {
+            synchronized(this) { anonFallback = false }
+            ProxyStore.clearLogs()
+        }
         ProxyStore.log(
             when {
                 fresh -> "Запуск прокси"
@@ -265,7 +272,7 @@ class ProxyService : VpnService() {
                 fail("Укажите комнату и 64-символьный ключ доступа")
                 return
             }
-        } else if (cfg.vkLink.isBlank()) {
+        } else if (!RtcMethod.isGuestTurn(cfg.rtcMethod) && cfg.vkLink.isBlank()) {
             // Маркер CALL_LINK_MISSING: по нему главный экран показывает кнопку
             // «Вставить ссылку» (redirect в настройки сервера).
             fail("Не указана ссылка на звонок VK (CALL_LINK_MISSING)")
@@ -274,9 +281,15 @@ class ProxyService : VpnService() {
 
         val rtcMethod = cfg.rtcMethod
         val isRtc = RtcMethod.isRtc(rtcMethod)
+        val effectiveDns = if (cfg.customDns.isBlank()) network.responsiveDnsServers() else ""
         if (isRtc) {
-            rtcDns = cfg.customDns.ifBlank { "8.8.8.8" }
-        } else if (cfg.provider == Provider.VK) {
+            rtcDns = cfg.customDns.ifBlank {
+                effectiveDns.split(",")
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() }
+                    ?: "8.8.8.8"
+            }
+        } else if (cfg.provider == Provider.VK && !RtcMethod.isGuestTurn(rtcMethod)) {
             // Токен живёт только в prefs: сюда он приходит в последний момент,
             // чтобы конфиг ядра ушёл с ним (или сработал тихий refresh).
             cfg = ensureVkToken(prefs.withVkAuth(cfg)) ?: return
@@ -284,6 +297,7 @@ class ProxyService : VpnService() {
             // AUTH_EXPIRED у старого токена, когда тихий refresh уже сохранил новый.
             sessionVkTokenAt = cfg.vkUserTokenAt
         }
+        if (anonFallback) cfg = cfg.withAnonFallbackThreads()
         val json = if (isRtc) {
             OlcConfigJson.encode(
                 method = rtcMethod,
@@ -294,7 +308,7 @@ class ProxyService : VpnService() {
                 dns = rtcDns
             )
         } else {
-            buildConfigJson(cfg)
+            buildConfigJson(cfg, if (cfg.useCarrierDns) effectiveDns else "")
         }
         if (!isRtc) {
             val argv = try {
@@ -309,6 +323,12 @@ class ProxyService : VpnService() {
         }
 
         if (!isCurrent(session)) return
+
+        anonAttempt = if (cfg.rtcMethod == RtcMethod.VK_TEAMS_TURN) {
+            AnonAttempt(session, cfg.effectiveAnonThreads())
+        } else {
+            null
+        }
 
         acquireWakeLock()
         logEnvironment()
@@ -439,9 +459,9 @@ class ProxyService : VpnService() {
         return true
     }
 
-    private suspend fun buildConfigJson(cfg: ClientConfig): String = cfg.toCoreJson(
+    private suspend fun buildConfigJson(cfg: ClientConfig, carrierDns: String): String = cfg.toCoreJson(
         srv = prefs.serverOptsFlow.first(),
-        carrierDns = if (cfg.useCarrierDns) network.physicalDnsServers() else null,
+        carrierDns = carrierDns.takeIf { cfg.useCarrierDns },
         ownClientId = prefs.ownClientId(),
         deviceId = prefs.deviceId(),
     )
@@ -657,6 +677,7 @@ class ProxyService : VpnService() {
                 // Нетерминальная: повтор назначается всегда - сначала быстрые попытки,
                 // после их бюджета медленный цикл до возврата сети. Пачке дублирующих
                 // ошибок отвечает CAS: повтор уже назначен - ждём его тик молча.
+                maybeFallbackAnonThreads(this.session, status.error)
                 scheduleConnectRetry(this.session, status.error)
                 return@collect
             }
@@ -664,6 +685,7 @@ class ProxyService : VpnService() {
             // упадёт спустя часы работы. Шторм-счётчик тоже сбрасываем: каналы
             // поднялись, старые аллокации VK уже не мешают.
             if (status.phase == ProxyPhase.Connected && isCurrent(session)) {
+                anonAttempt = null
                 if (connectRetries > 0) {
                     ProxyStore.log("Соединение установлено - счётчик автоповторов сброшен")
                     connectRetries = 0
@@ -960,7 +982,22 @@ class ProxyService : VpnService() {
         if (stopping) return
         ProxyStore.log(message, LogLevel.Error)
         ProxyStore.setPhase(ProxyPhase.Error, 0, 0, message)
+        maybeFallbackAnonThreads(target, message)
         scheduleConnectRetry(target, message)
+    }
+
+    @Synchronized
+    private fun maybeFallbackAnonThreads(target: Long, error: String): Boolean {
+        if (!isCurrent(target) || anonFallback) return false
+        val attempt = anonAttempt ?: return false
+        if (attempt.session != target || attempt.threads <= ClientConfig.ANON_FALLBACK_THREADS) return false
+        if (isTerminalError(error)) return false
+        anonFallback = true
+        ProxyStore.log(
+            "Анонимно: ${attempt.threads} потоков не поднялись ($error) - переходим на ${ClientConfig.ANON_FALLBACK_THREADS}",
+            LogLevel.Warning
+        )
+        return true
     }
 
     /** Связь оборвалась на установлении (потоки не пришли) - лечится пересозданием сессии. */
@@ -1093,6 +1130,8 @@ class ProxyService : VpnService() {
         // Финальная запись статистики (независимо от причины смерти сервиса).
         StatsCollector.stop()
     }
+
+    private data class AnonAttempt(val session: Long, val threads: Int)
 
     private companion object {
         // Тот же порог, что у гэп-детектора ядра: сон короче аллокации переживают.

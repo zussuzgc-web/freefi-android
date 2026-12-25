@@ -54,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -67,10 +68,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeturn.app.R
 import com.freeturn.app.data.HapticUtil
 import com.freeturn.app.domain.share.PayPlans
+import com.freeturn.app.ui.components.OutlinedText
 import com.freeturn.app.ui.components.SectionLabel
 import com.freeturn.app.ui.components.SettingsBackButton
 import com.freeturn.app.ui.components.SettingsContentMaxWidth
 import com.freeturn.app.ui.components.SettingsGroup
+import com.freeturn.app.ui.components.SnowfallOverlay
+import com.freeturn.app.ui.components.payCandyBackground
+import com.freeturn.app.ui.components.payRowSnowCap
+import com.freeturn.app.ui.components.paySegmentDecor
 import com.freeturn.app.ui.components.settingsItemShape
 import com.freeturn.app.ui.theme.Spacing
 import com.freeturn.app.viewmodel.pay.PayErrorReason
@@ -95,6 +101,8 @@ fun PayScreen(
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     val servers by viewModel.serversUi.collectAsStateWithLifecycle()
     val mode by viewModel.mode.collectAsStateWithLifecycle()
+    // Сезонный декор: общий тумблер из настроек, false = экран без украшений.
+    val decor by viewModel.decor.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -127,6 +135,8 @@ fun PayScreen(
         }
 
         Box(Modifier.fillMaxSize().padding(padding)) {
+            // Падающий снег под контентом, поверх фона Scaffold.
+            SnowfallOverlay(enabled = decor, modifier = Modifier.fillMaxSize())
             when (val currentPhase = current) {
                 PayPhase.Loading -> CenterProgress(modifier = Modifier.align(Alignment.Center))
 
@@ -160,6 +170,7 @@ fun PayScreen(
 
                 is PayPhase.Ready -> ReadyContent(
                     phase = currentPhase,
+                    decor = decor,
                     payable = servers.filter { it.payable },
                     newServerName = viewModel.newServerName.collectAsStateWithLifecycle().value,
                     onNewServerName = viewModel::setNewServerName,
@@ -237,6 +248,7 @@ fun PayScreen(
     val readyPhase = phase as? PayPhase.Ready
     if (serverSheet && readyPhase != null && readyPhase.hasServers) {
         ServerPickerSheet(
+            decor = decor,
             servers = servers.filter { it.payable },
             selectedId = readyPhase.selectedServer?.id,
             onSelect = { id ->
@@ -364,6 +376,7 @@ private fun CenterState(
 @Composable
 private fun ReadyContent(
     phase: PayPhase.Ready,
+    decor: Boolean,
     payable: List<PayServerUi>,
     newServerName: String,
     onNewServerName: (String) -> Unit,
@@ -390,14 +403,18 @@ private fun ReadyContent(
             // Есть оплачиваемые серверы - переключатель, нет - только новая подписка.
             if (phase.hasServers) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val extendShape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                     SegmentedButton(
                         selected = phase.mode == PayMode.EXTEND,
                         onClick = {
                             HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
                             onSwitchMode(PayMode.EXTEND)
                         },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        shape = extendShape,
+                        // Снеговик слева и сугроб сверху - только в сезонном режиме.
+                        modifier = Modifier.paySegmentDecor(decor, 0, 2, extendShape)
                     ) { Text("Продление") }
+                    val newShape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                     SegmentedButton(
                         selected = phase.mode == PayMode.NEW,
                         // Сервер не продаёт новые подписки - сегмент не нажимается,
@@ -407,15 +424,19 @@ private fun ReadyContent(
                             HapticUtil.perform(context, HapticUtil.Pattern.TOGGLE_ON)
                             onSwitchMode(PayMode.NEW)
                         },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        shape = newShape,
+                        // Дед Мороз справа и сугроб сверху.
+                        modifier = Modifier.paySegmentDecor(decor, 1, 2, newShape)
                     ) { Text("Новая подписка") }
                 }
             } else {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val singleShape = SegmentedButtonDefaults.itemShape(index = 0, count = 1)
                     SegmentedButton(
                         selected = true,
                         onClick = { },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 1)
+                        shape = singleShape,
+                        modifier = Modifier.paySegmentDecor(decor, 0, 1, singleShape)
                     ) { Text("Оплата: новая подписка") }
                 }
             }
@@ -442,7 +463,9 @@ private fun ReadyContent(
                     SectionLabel("Сервер")
                     Surface(
                         shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        // Сугроб сверху и леденец справа, клип по форме Surface.
+                        modifier = Modifier.payRowSnowCap(decor, MaterialTheme.shapes.large)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -484,6 +507,8 @@ private fun ReadyContent(
                         PlanRow(
                             plan = plan,
                             currency = phase.currency,
+                            index = index,
+                            decor = decor,
                             shape = settingsItemShape(index, phase.plans.size),
                             onClick = { onBuy(plan.months) }
                         )
@@ -497,6 +522,7 @@ private fun ReadyContent(
 /** Лист выбора сервера для продления: имя, endpoint, срок, галочка у выбранного. */
 @Composable
 private fun ServerPickerSheet(
+    decor: Boolean,
     servers: List<PayServerUi>,
     selectedId: String?,
     onSelect: (String) -> Unit,
@@ -521,9 +547,12 @@ private fun ServerPickerSheet(
             Column(modifier = Modifier.padding(horizontal = SheetPadding)) {
                 SettingsGroup {
                     servers.forEachIndexed { index, server ->
+                        val rowShape = settingsItemShape(index, servers.size)
                         Surface(
-                            shape = settingsItemShape(index, servers.size),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                            shape = rowShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            // Сугроб и леденец на каждой строке листа.
+                            modifier = Modifier.payRowSnowCap(decor, rowShape)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -568,6 +597,8 @@ private fun ServerPickerSheet(
 private fun PlanRow(
     plan: PayPlans.Plan,
     currency: String,
+    index: Int,
+    decor: Boolean,
     shape: Shape,
     onClick: () -> Unit
 ) {
@@ -577,18 +608,35 @@ private fun PlanRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .hapticClickable(HapticUtil.Pattern.CLICK, onClick = onClick)
+                // Кликается вся кнопка; леденец рисуем под клипом по форме элемента.
+                .clip(shape)
+                .payCandyBackground(decor, index, shape)
                 .padding(horizontal = Spacing.lg, vertical = Spacing.lg + Spacing.xs)
         ) {
-            Text(
-                text = "${plan.months} мес.",
-                style = MaterialTheme.typography.bodyLarge
-            )
+            if (decor) {
+                OutlinedText(
+                    text = "${plan.months} мес.",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            } else {
+                Text(
+                    text = "${plan.months} мес.",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
             Spacer(Modifier.weight(1f))
-            Text(
-                text = money(plan.amount, currency),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (decor) {
+                OutlinedText(
+                    text = money(plan.amount, currency),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            } else {
+                Text(
+                    text = money(plan.amount, currency),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

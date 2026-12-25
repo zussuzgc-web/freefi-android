@@ -11,6 +11,7 @@ import com.freeturn.app.data.backup.BackupCrypto
 import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.KcpProfile
 import com.freeturn.app.data.config.ObfProfile
+import com.freeturn.app.data.config.withBypassMode
 import com.freeturn.app.data.control.UninstallData
 import com.freeturn.app.data.server.Server
 import com.freeturn.app.data.server.ServerOpts
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -186,6 +188,14 @@ class SettingsViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     val seasonalDecor: StateFlow<Boolean> = prefs.seasonalDecorFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** Серверный флаг декора (кэш ответа /decor) - кэш в DataStore, без сети здесь. */
+    val decorRemote: StateFlow<Boolean> = prefs.decorRemoteFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** Итоговый декор: локальный тумблер И серверный флаг. */
+    val effectiveDecor: StateFlow<Boolean> = combine(seasonalDecor, decorRemote) { local, remote -> local && remote }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     /** Затемнение поверх фона (вкл = читаемый текст поверх, выкл = чистое фото/GIF). */
@@ -454,6 +464,17 @@ class SettingsViewModel(
                 }
             }
 
+            orchestrator.restartProxyIfRunning()
+        }
+    }
+
+    fun applyBypassMode(mode: String) {
+        viewModelScope.launch {
+            val snap = prefs.serversSnapshot.first()
+            val active = snap.active ?: snap.list.firstOrNull() ?: return@launch
+            val updated = active.client.withBypassMode(mode)
+            if (!prefs.updateServer(active.id) { it.copy(client = updated) }) return@launch
+            ProxyStore.setLogsEnabled(updated.logsEnabled)
             orchestrator.restartProxyIfRunning()
         }
     }

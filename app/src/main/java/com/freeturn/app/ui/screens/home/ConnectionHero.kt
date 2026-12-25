@@ -78,6 +78,7 @@ internal fun ConnectionHero(
     status: ProxyStatus,
     uptimeText: String?,
     decorEnabled: Boolean,
+    rtcActive: Boolean = false,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     /** Ссылка на звонок ВК умерла: кнопка уводит в окно замены ссылки. */
@@ -131,7 +132,7 @@ internal fun ConnectionHero(
 
         Spacer(Modifier.height(10.dp))
 
-        StatsPill(status = status, kind = kind, uptimeText = uptimeText)
+        StatsPill(status = status, kind = kind, uptimeText = uptimeText, rtcActive = rtcActive)
     }
 }
 
@@ -368,9 +369,11 @@ private fun StatusLabel(status: ProxyStatus, reducedMotion: Boolean) {
 }
 
 @Composable
-private fun StatsPill(status: ProxyStatus, kind: HeroKind, uptimeText: String?) {
+private fun StatsPill(status: ProxyStatus, kind: HeroKind, uptimeText: String?, rtcActive: Boolean) {
+    val rtcLabel = stringResource(R.string.home_rtc_channel)
     val counts = when {
         !status.busy -> null
+        rtcActive -> rtcLabel
         status.total > 0 -> "${status.active}/${status.total}"
         status.phase == ProxyPhase.Connected -> "${status.active}"
         else -> null

@@ -24,7 +24,7 @@ android {
         // gomobile собирает ядро с -androidapi 24.
         minSdk = 24
         targetSdk = 37
-        versionName = "7.3.0" // x-release-please-version
+        versionName = "8.0.0" // x-release-please-version
         // Производный от versionName (M*10000+m*100+p) - release-please бампит только строку версии
         versionCode = versionName!!.split(".").let { (ma, mi, pa) ->
             ma.toInt() * 10000 + mi.toInt() * 100 + pa.toInt()
@@ -34,11 +34,21 @@ android {
         val updateUrl = System.getenv("FT_UPDATE_URL")
             ?: "https://api.github.com/repos/zussuzgc-web/freefi-android/releases/latest"
         buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
-        // Штатный платёжный сервер (host:port statusd) для покупки НОВЫХ подписок,
-        // когда в приложении нет ни одного сервера; переопределяется env FT_PAY_HOST.
-        // Дефолт s2 (боевой) - новые подписки создаются на нём; у s2 statusd на 56001.
-        val payHost = System.getenv("FT_PAY_HOST") ?: "94.249.184.241:56001"
+        // Платёжные шлюзы (host:port statusd через запятую) для покупки НОВЫХ
+        // подписок и запасной загрузки тарифов; переопределяется env FT_PAY_HOST.
+        // Первый - публичный шлюз s1 (выдаёт новые подписки на боевой s2 через
+        // remote_host в pay.json и доступен с мобильного интернета без VPN);
+        // прямой адрес s2 - запасной: у части провайдеров он закрыт без туннеля.
+        val payHost = System.getenv("FT_PAY_HOST")
+            ?: "77.90.52.175:56257,94.249.184.241:56001"
         buildConfigField("String", "PAY_HOST", "\"$payHost\"")
+        // Прозрачные ретрансляторы statusd для серверов, закрытых у провайдеров
+        // без VPN: "target_host:target_port=relay_host:relay_port" через запятую;
+        // переопределяется env FT_STATUS_RELAYS. Продление и тарифы сервера при
+        // недоступности напрямую идут через ретранслятор (gost на s1 -> s2:56001).
+        val statusRelays = System.getenv("FT_STATUS_RELAYS")
+            ?: "94.249.184.241:56001=77.90.52.175:56258"
+        buildConfigField("String", "STATUS_RELAYS", "\"$statusRelays\"")
         // Адреса чата поддержки (host:port statusd через запятую); переопределяется
         // env FT_CHAT_HOST. Первый - основной, остальные - запасные: при недоступности
         // основного чат автоматически уходит на следующий (см. ChatHost/ChatTransport).
@@ -53,7 +63,10 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            // -PuniversalApk: одна сборка со всеми ABI (для телефонов, где не угадать
+            // нужный файл). По умолчанию - раздельные APK по ABI, как в релизах.
+            val universal = providers.gradleProperty("universalApk").isPresent
+            isEnable = !universal
             reset()
             include("arm64-v8a", "armeabi-v7a")
             isUniversalApk = false

@@ -76,6 +76,8 @@ class AppPreferences(context: Context) : com.freeturn.app.domain.share.MyLinkPre
         val NERD_MODE = booleanPreferencesKey("nerd_mode")
         val PRIVACY_MODE = booleanPreferencesKey("privacy_mode")
         val SEASONAL_DECOR = booleanPreferencesKey("seasonal_decor")
+        /** Серверный флаг декора (GET /decor на статус-дэмоне); нет ответа - true. */
+        val DECOR_REMOTE = booleanPreferencesKey("decor_remote")
 
         val HOME_WALLPAPER_SCRIM = booleanPreferencesKey("home_wallpaper_scrim")
 
@@ -96,6 +98,9 @@ class AppPreferences(context: Context) : com.freeturn.app.domain.share.MyLinkPre
         val SUBS_REMIND_3 = booleanPreferencesKey("subs_remind_3")
 
         val SUBS_REMIND_1 = booleanPreferencesKey("subs_remind_1")
+
+        /** Год, за который новогоднее поздравление уже показано (см. NewYearNotifier). */
+        val NEW_YEAR_SHOWN_YEAR = intPreferencesKey("newyear_shown_year")
 
         val TG_SUBSCRIBE_SHOWN = booleanPreferencesKey("tg_subscribe_shown")
         val SUPPRESS_UPDATE_PROMPT = booleanPreferencesKey("suppress_update_prompt")
@@ -200,6 +205,9 @@ class AppPreferences(context: Context) : com.freeturn.app.domain.share.MyLinkPre
     // приложения, а не сюрприз - выключают его те, кому мешает.
     val seasonalDecorFlow: Flow<Boolean> = prefFlow { prefs -> prefs[SEASONAL_DECOR] ?: true }
 
+    // Серверный флаг декора: кэш последнего ответа /decor, по умолчанию включён.
+    val decorRemoteFlow: Flow<Boolean> = prefFlow { prefs -> prefs[DECOR_REMOTE] ?: true }
+
     // Затемнение поверх фона: включено по умолчанию (читаемость), отключают
     // те, кто хочет полное изображение.
     val homeWallpaperScrimFlow: Flow<Boolean> = prefFlow { prefs -> prefs[HOME_WALLPAPER_SCRIM] ?: true }
@@ -258,6 +266,13 @@ class AppPreferences(context: Context) : com.freeturn.app.domain.share.MyLinkPre
 
     suspend fun setRemind1Shown(shown: Boolean) {
         context.dataStore.edit { prefs -> prefs[SUBS_REMIND_1] = shown }
+    }
+
+    // Новогоднее поздравление: год, в котором оно уже приходило.
+    val newYearShownYearFlow: Flow<Int> = prefFlow { prefs -> prefs[NEW_YEAR_SHOWN_YEAR] ?: 0 }
+
+    suspend fun setNewYearShownYear(year: Int) {
+        context.dataStore.edit { prefs -> prefs[NEW_YEAR_SHOWN_YEAR] = year }
     }
 
     // Раздача туннеля по SOCKS5 наружу. Работает только в WG-режиме: без tun сокеты
@@ -490,6 +505,10 @@ class AppPreferences(context: Context) : com.freeturn.app.domain.share.MyLinkPre
 
     suspend fun setSeasonalDecor(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[SEASONAL_DECOR] = enabled }
+    }
+
+    suspend fun setDecorRemote(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[DECOR_REMOTE] = enabled }
     }
 
     suspend fun setAutoConnect(enabled: Boolean) {

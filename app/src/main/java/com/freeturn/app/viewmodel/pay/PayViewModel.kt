@@ -2,7 +2,6 @@ package com.freeturn.app.viewmodel.pay
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.freeturn.app.BuildConfig
 import com.freeturn.app.data.AppPreferences
 import com.freeturn.app.data.config.ClientConfig
 import com.freeturn.app.data.config.KcpProfile
@@ -16,11 +15,15 @@ import com.freeturn.app.data.server.ServersSnapshot
 import com.freeturn.app.data.share.FreeturnLink
 import com.freeturn.app.domain.share.CreateOrderResult
 import com.freeturn.app.domain.share.LinkImportBus
+import com.freeturn.app.domain.share.PayHosts
+import com.freeturn.app.domain.share.PayOrderState
 import com.freeturn.app.domain.share.PayPlans
+import com.freeturn.app.domain.share.StatusRelays
 import com.freeturn.app.domain.share.StatusdClient
 import com.freeturn.app.domain.share.SubscriptionSyncer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -109,6 +112,13 @@ class PayViewModel(
     private val _phase = MutableStateFlow<PayPhase>(PayPhase.Loading)
     val phase: StateFlow<PayPhase> = _phase.asStateFlow()
 
+    // Декор = локальный тумблер пользователя И серверный флаг (без VPN обнов-
+    // ления: владелец гасит декор у всех через decor.json на статус-дэмоне).
+    val decor: StateFlow<Boolean> = combine(
+        prefs.seasonalDecorFlow, prefs.decorRemoteFlow
+    ) { local, remote -> local && remote }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
     private val _mode = MutableStateFlow(PayMode.EXTEND)
     val mode: StateFlow<PayMode> = _mode.asStateFlow()
 
@@ -156,8 +166,8 @@ class PayViewModel(
             }
             val asNew = _mode.value == PayMode.NEW || payable.isEmpty()
             if (asNew) _mode.value = PayMode.NEW
-            val hostServer: Server? = if (asNew) payHostServer() else null
-            if (asNew && hostServer == null) {
+            val payHosts = payHostServers()
+            if (asNew && payHosts.isEmpty()) {
                 _phase.value = PayPhase.Error(PayErrorReason.SERVER_NOT_CONFIGURED)
                 return@launch
             }
@@ -175,9 +185,7 @@ class PayViewModel(
                     // резюмить бессмысленно, просто стираем.
                     prefs.clearPendingOrder()
                 else -> {
-                    val st = payHostServer()?.let {
-                        statusd.orderStatus(it, pending.orderId, pending.cid)
-                    }
+                    val st = orderStatusOnHosts(payHosts, pending.orderId, pending.cid)
                     when (st?.state) {
                         "applied" -> {
                             // Оплачена и применена, пока нас не было: перепрыгнуть Ready.
@@ -200,16 +208,30 @@ class PayViewModel(
                 }
             }
 
-            val server: Server = hostServer ?: run {
+            val plans: PayPlans
+            if (asNew) {
+                plans = fetchPlansFromHosts(payHosts) ?: run {
+                    _phase.value = PayPhase.Error(PayErrorReason.SERVER_UNREACHABLE)
+                    return@launch
+                }
+            } else {
                 val sel = payable.firstOrNull { it.id == _selectedId.value }
-                snap.list.firstOrNull { it.id == sel?.id } ?: run {
+                val server = snap.list.firstOrNull { it.id == sel?.id } ?: run {
                     _phase.value = PayPhase.Error(PayErrorReason.UNKNOWN_CID)
                     return@launch
                 }
+                // Statusd сервера напрямую без VPN может не отвечать (закрыт
+                // провайдером): идём через его ретранслятор, а тарифы (они общие)
+                // в крайнем случае берём с платёжного шлюза.
+                plans = statusd.fetchPlans(server)
+                    ?: StatusRelays.forServer(server)?.let { statusd.fetchPlans(it) }
+                    ?: fetchPlansFromHosts(payHosts)
+                    ?: run {
+                        _phase.value = PayPhase.Error(PayErrorReason.SERVER_UNREACHABLE)
+                        return@launch
+                    }
             }
-            val plans = statusd.fetchPlans(server)
             _phase.value = when {
-                plans == null -> PayPhase.Error(PayErrorReason.SERVER_UNREACHABLE)
                 !plans.enabled || plans.plans.isEmpty() -> PayPhase.Disabled
                 asNew && !plans.supportsNew -> PayPhase.Error(PayErrorReason.SERVER_NOT_CONFIGURED)
                 asNew -> PayPhase.Ready(
@@ -255,23 +277,30 @@ class PayViewModel(
         cid.length == 32 && cid.all { it in '0'..'9' || it in 'a'..'f' }
 
     /**
-     * Виртуальный «штатный платёжный сервер» из BuildConfig.PAY_HOST (host:port):
-     * покупка новых подписок всегда идёт на него, а не на локальные серверы.
-     * null = PAY_HOST задан мусорно (нет порта, порт вне 1..65535, host пуст) -
-     * новые подписки недоступны.
+     * Виртуальные платёжные хосты из BuildConfig.PAY_HOST (список host:port):
+     * покупка новых подписок идёт на первый ответивший, а не на локальные
+     * серверы. Пусто = PAY_HOST задан мусорно - новые подписки недоступны.
      */
-    private fun payHostServer(): Server? {
-        val raw = BuildConfig.PAY_HOST.trim()
-        val colon = raw.lastIndexOf(':')
-        if (colon <= 0) return null
-        val port = raw.substring(colon + 1).toIntOrNull() ?: 0
-        if (port !in 1..65535) return null
-        val host = raw.substring(0, colon).trim()
-        if (host.isBlank()) return null
-        return Server(
-            name = "default",
-            client = ClientConfig(serverAddress = host, statusPort = port)
-        )
+    private fun payHostServers(): List<Server> = PayHosts.servers()
+
+    /** Тарифы с первого ответившего платёжного хоста; null - ни один не ответил. */
+    private suspend fun fetchPlansFromHosts(hosts: List<Server>): PayPlans? {
+        for (host in hosts) {
+            statusd.fetchPlans(host)?.let { return it }
+        }
+        return null
+    }
+
+    /** Статус заказа на том хосте, где он создан: ищем по всем платёжным хостам. */
+    private suspend fun orderStatusOnHosts(
+        hosts: List<Server>,
+        orderId: String,
+        cid: String?
+    ): PayOrderState? {
+        for (host in hosts) {
+            statusd.orderStatus(host, orderId, cid)?.let { return it }
+        }
+        return null
     }
 
     /** Выбрать тариф: создать заказ и открыть страницу оплаты. */
@@ -288,11 +317,11 @@ class PayViewModel(
             var cid: String? = null
             var installId: String? = null
             if (asNew) {
-                server = payHostServer() ?: run {
+                installId = prefs.payInstallId()
+                if (payHostServers().isEmpty()) {
                     _phase.value = PayPhase.Error(PayErrorReason.SERVER_NOT_CONFIGURED)
                     return@launch
                 }
-                installId = prefs.payInstallId()
             } else {
                 server = prefs.serversSnapshot.first().list.firstOrNull {
                     it.id == _selectedId.value && payServerUi(it).payable
@@ -304,33 +333,63 @@ class PayViewModel(
                 }
             }
             val type = if (asNew) "new" else "extend"
-            when (val result = statusd.createOrder(server, months, type, cid, installId)) {
+            // Новая подписка: перебор платёжных хостов до первого, кто создал
+            // заказ. Продление: сначала statusd сервера, а если он без VPN не
+            // отвечает - прозрачный ретранслятор того же statusd. Сеть/таймаут
+            // (null) - пробуем следующий адрес.
+            var createdOn: Server? = server
+            val created: CreateOrderResult? = if (asNew) {
+                var res: CreateOrderResult? = null
+                for (host in payHostServers()) {
+                    val r = statusd.createOrder(host, months, type, cid, installId)
+                    if (r != null) {
+                        createdOn = host
+                        res = r
+                        break
+                    }
+                }
+                res
+            } else {
+                var res = statusd.createOrder(server!!, months, type, cid, installId)
+                if (res == null) {
+                    StatusRelays.forServer(server!!)?.let { relay ->
+                        val r = statusd.createOrder(relay, months, type, cid, installId)
+                        if (r != null) {
+                            createdOn = relay
+                            res = r
+                        }
+                    }
+                }
+                res
+            }
+            when (created) {
                 null -> _phase.value = PayPhase.Error(PayErrorReason.SERVER_UNREACHABLE)
                 is CreateOrderResult.Success -> {
                     // Заказ где-то на сервере и теперь может примениться без нас:
                     // запомнить и резюмить при следующем входе на вкладку.
-                    prefs.savePendingOrder(result.orderId, result.cid ?: cid, type, installId)
+                    prefs.savePendingOrder(created.orderId, created.cid ?: cid, type, installId)
                     _phase.value = PayPhase.AwaitingPayment(
-                        orderId = result.orderId,
-                        payUrl = result.payUrl,
-                        amount = result.amount,
-                        currency = result.currency,
+                        orderId = created.orderId,
+                        payUrl = created.payUrl,
+                        amount = created.amount,
+                        currency = created.currency,
                         months = months
                     )
                     if (asNew) {
                         // cid у new - second factor /pay/status, его даёт сам create.
                         // Без него сервер отвечает 400, поэтому отдаём его в polling.
-                        startPolling(server, "new", result.cid, result.orderId, null, waitMs = result.expiresInSec * 1000L + 60_000L, installId = installId)
+                        startPolling(createdOn!!, "new", created.cid, created.orderId, null, waitMs = created.expiresInSec * 1000L + 60_000L, installId = installId)
                     } else {
-                        startPolling(server, "extend", cid, result.orderId, server.id, waitMs = result.expiresInSec * 1000L + 60_000L)
+                        startPolling(createdOn!!, "extend", cid, created.orderId, server!!.id, waitMs = created.expiresInSec * 1000L + 60_000L)
                     }
                 }
                 CreateOrderResult.Disabled -> _phase.value = PayPhase.Disabled
                 CreateOrderResult.UnknownCid -> _phase.value = PayPhase.Error(PayErrorReason.UNKNOWN_CID)
-                is CreateOrderResult.Error -> _phase.value = when (result.code) {
+                is CreateOrderResult.Error -> _phase.value = when (created.code) {
                     "rate_limited" -> PayPhase.Error(PayErrorReason.RATE_LIMITED)
                     "no_link_host" -> PayPhase.Error(PayErrorReason.SERVER_NOT_CONFIGURED)
                     "no_vk_pool" -> PayPhase.Error(PayErrorReason.NO_VK_POOL)
+                    "remote_unreachable" -> PayPhase.Error(PayErrorReason.SERVER_UNREACHABLE)
                     else -> PayPhase.Error(PayErrorReason.GENERIC)
                 }
             }

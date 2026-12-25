@@ -57,6 +57,8 @@ data class ClientConfig(
         const val DEFAULT_LOCAL_PORT = "127.0.0.1:9000"
         const val DEFAULT_THREADS = 6
         const val DEFAULT_STREAMS_PER_CRED = 6
+        const val ANON_MAX_THREADS = 10
+        const val ANON_FALLBACK_THREADS = 6
         /** Потолок потоков для всех конфигов: 6 стабильнее 12 при квоте ВК и обрывах. */
         const val STABLE_MAX_THREADS = 6
         // Не настройка, а константа транспорта: WG идёт поверх TURN (STUN-обёртка +
@@ -64,4 +66,20 @@ data class ClientConfig(
         // Серверная сторона держит то же значение (control.sh, WG_MTU).
         const val WG_MTU = 1280
     }
+}
+
+fun ClientConfig.withAnonFallbackThreads(): ClientConfig =
+    if (rtcMethod == RtcMethod.VK_TEAMS_TURN) {
+        copy(
+            threads = ClientConfig.ANON_FALLBACK_THREADS,
+            streamsPerCred = ClientConfig.ANON_FALLBACK_THREADS
+        )
+    } else {
+        this
+    }
+
+fun ClientConfig.effectiveAnonThreads(): Int {
+    if (rtcMethod != RtcMethod.VK_TEAMS_TURN) return 0
+    return (threads.takeIf { it > 0 } ?: ClientConfig.DEFAULT_THREADS)
+        .coerceAtMost(ClientConfig.ANON_MAX_THREADS)
 }

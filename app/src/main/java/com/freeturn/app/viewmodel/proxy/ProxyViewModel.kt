@@ -3,6 +3,7 @@ package com.freeturn.app.viewmodel.proxy
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freeturn.app.data.AppPreferences
+import com.freeturn.app.data.config.RtcMethod
 import com.freeturn.app.domain.proxy.LogEntry
 import com.freeturn.app.domain.proxy.ProxyEngine
 import com.freeturn.app.domain.proxy.ProxyPhase
@@ -72,7 +73,8 @@ class ProxyViewModel(
         viewModelScope.launch {
             if (!prefs.proxyDesiredFlow.first()) return@launch
             if (phase == ProxyPhase.Idle && !prefs.autoConnectFlow.first()) return@launch
-            if (prefs.clientConfigFlow.first().wireGuardActive && !vpnConsent()) return@launch
+            val cfg = prefs.clientConfigFlow.first()
+            if ((RtcMethod.isRtc(cfg.rtcMethod) || cfg.wireGuardActive) && !vpnConsent()) return@launch
             launcher.start()
         }
     }

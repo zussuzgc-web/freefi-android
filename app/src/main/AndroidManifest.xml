@@ -19,6 +19,12 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Перезагрузка устройства: новогодний будильник ставится заново. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Точный будильник на 00:00 1 января: на 12+ выдаётся пользователем,
+         без него приложение использует неточный (см. NewYearNotifier). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        tools:ignore="ProtectedPermissions" />
     <!-- Тихий refresh токена ВК: невидимый 1x1-оверлей оживляет SPA VK ID. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission
@@ -120,6 +126,17 @@
         <receiver
             android:name=".service.ProxyReceiver"
             android:exported="false" />
+
+        <!-- Поздравление ровно в 00:00 1 января; экспорт закрыт - бродкаст
+             только из собственного будильника и системы (BOOT_COMPLETED). -->
+        <receiver
+            android:name=".domain.notice.NewYearAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.freeturn.app.NEW_YEAR_FIRE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".service.ProxyWidgetProvider"

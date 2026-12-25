@@ -11,7 +11,9 @@ object DnsMode {
 
 object Provider {
     const val VK = "vk"
-    val VALUES = listOf(VK)
+    const val VK_TEAMS = "vk_teams"
+    const val YANDEX_TURN = "yandex_turn"
+    val VALUES = listOf(VK, VK_TEAMS, YANDEX_TURN)
 }
 
 /** Метод обхода: VK остаётся в старом ядре, остальные идут через olcrtc. */
@@ -23,11 +25,18 @@ object RtcMethod {
     const val WBSTREAM = "wbstream"
     /** Скрытый технический метод для пилота на s1. В пользовательском UI не показываем. */
     const val JITSI = "jitsi"
-    val VALUES = listOf(VK, FAST, TELEMOST, WBSTREAM, JITSI)
-    val RTC_VALUES = listOf(FAST, TELEMOST, WBSTREAM, JITSI)
+    /** TURN-провайдер vk_teams: анонимные TURN-данные VK Teams, без VK-логина. */
+    const val VK_TEAMS_TURN = "vk_teams"
+    /** TURN-провайдер yandex_turn: TURN-данные Telemost по ID комнаты, без аккаунта. */
+    const val YANDEX_TURN = "yandex_turn"
+    /** RTC-метод vkteams: WebRTC SFU VK Teams через olcrtc (vp8channel). */
+    const val VKTEAMS = "vkteams"
+    val VALUES = listOf(VK, FAST, TELEMOST, WBSTREAM, JITSI, VK_TEAMS_TURN, YANDEX_TURN, VKTEAMS)
+    val RTC_VALUES = listOf(FAST, TELEMOST, WBSTREAM, JITSI, VKTEAMS)
 
     fun normalize(value: String): String = if (value in VALUES) value else VK
     fun isRtc(value: String): Boolean = value in RTC_VALUES
+    fun isGuestTurn(value: String): Boolean = value == VK_TEAMS_TURN || value == YANDEX_TURN
 }
 
 object ObfProfile {

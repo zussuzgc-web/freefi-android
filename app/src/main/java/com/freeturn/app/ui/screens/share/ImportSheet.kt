@@ -166,7 +166,8 @@ fun ImportSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (state.vkLink.isBlank() && !RtcMethod.isRtc(link.rtcMethod)) {
+            if (state.vkLink.isBlank() && !RtcMethod.isRtc(link.rtcMethod) &&
+                !RtcMethod.isGuestTurn(link.rtcMethod)) {
                 TextButton(
                     onClick = viewModel::createVkCall,
                     enabled = !state.saving && !state.vkCreating

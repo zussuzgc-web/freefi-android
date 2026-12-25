@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.freeturn.app.BuildConfig
 import com.freeturn.app.R
 import com.freeturn.app.data.AppPreferences
 import com.freeturn.app.service.ProxyNotifier
@@ -52,25 +51,32 @@ class NoticeRepository(
     }
 
     private fun fetchNotice(): AppNotice? {
-        val raw = BuildConfig.PAY_HOST.trim()
-        if (raw.isBlank()) return null
-        return try {
-            val conn = URL("http://$raw/notice").openConnection() as HttpURLConnection
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 10_000
+        // Платёжные хосты в порядке приоритета: первый недоступен (например,
+        // закрыт провайдером без VPN) - пробуем следующий.
+        for (host in com.freeturn.app.domain.share.PayHosts.servers()) {
+            val url = "http://${host.client.serverAddress}:${host.client.statusPort}/notice"
             try {
-                if (conn.responseCode !in 200..299) return null
-                val body = conn.inputStream.bufferedReader().readText()
-                val obj = JSONObject(body)
-                if (!obj.optBoolean("enabled")) return null
-                val text = obj.optString("text").trim()
-                if (text.isBlank()) null else AppNotice(text)
-            } finally {
-                conn.disconnect()
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.connectTimeout = 3_000
+                conn.readTimeout = 3_000
+                try {
+                    if (conn.responseCode !in 200..299) continue
+                    val body = conn.inputStream.bufferedReader().readText()
+                    val obj = JSONObject(body)
+                    // Хост без объявления - смотрим следующий: шлюз и боевой
+                    // statusd держат независимые notice.json.
+                    if (!obj.optBoolean("enabled")) continue
+                    val text = obj.optString("text").trim()
+                    if (text.isNotBlank()) return AppNotice(text)
+                    continue
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                continue
             }
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 
     /**
